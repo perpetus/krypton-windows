@@ -207,8 +207,6 @@ def main():
     shutil.copy2(source_root / 'LICENSE', output / 'src/LICENSE')
     for name in ('krypton_ui.dll', 'Microsoft.WindowsAppRuntime.Bootstrap.dll'):
         shutil.copy2(ui / name, destination / name)
-    shutil.copytree(ui / 'assets/settings', destination / 'assets/settings',
-                    dirs_exist_ok=True)
     controlled = {'chrome.exe', 'chrome.dll', 'chrome_elf.dll', 'chrome_proxy.exe',
                   'setup.exe', 'elevation_service.exe', 'notification_helper.exe',
                   'elevated_tracing_service.exe', 'chrome_pwa_launcher.exe',
