@@ -156,6 +156,7 @@ def verify_upload_set(directory):
         files = manifest['files']
         names = {item['path'] for item in files}
         entries = archive.namelist()
+        stage.check_source_archive_paths(entries)
         require(len(names) == len(files) and len(entries) == len(set(entries))
                 and set(entries) == names | {'SOURCE_MANIFEST.json', 'SOURCE_BUILD.md'},
                 'Source archive differs from its inventory')
@@ -388,8 +389,6 @@ def prepare(args):
     require(os.name == 'nt' and os.environ.get('VSCMD_ARG_TGT_ARCH', '').lower() == 'x64',
             'Open an x64 Visual Studio developer shell before building packages')
     output = args.output.resolve()
-    require(not output.exists() and not output.is_relative_to(args.public_root),
-            'Choose a fresh output directory outside the public source checkouts')
     require(all(tool for tool in (shutil.which('7z'), shutil.which('pwsh'), shutil.which('gh'))),
             '7z, PowerShell 7, and GitHub CLI are required')
     browser, host, updater, ui_dir = args.browser, args.host_root, args.updater_root, args.ui_dir
@@ -399,11 +398,16 @@ def prepare(args):
     require(args.notes.is_file(), 'Provide reviewed Markdown release notes')
     stage.check_public_content('release notes', args.notes.read_bytes())
     public = args.public_root
-    repos = [public / name for name in REPOS]
-    for name, checkout in zip(REPOS, repos):
-        require(checkout.resolve().parent == public and (checkout / '.git').exists(),
-                f'Expected a separate reviewed public checkout for {name}')
-    require(host not in repos and updater not in repos, 'Use separate development and public checkouts')
+    repos = [(public / name).resolve(strict=True) for name in REPOS]
+    require(all(checkout.parent == public for checkout in repos),
+            'Expected the four reviewed checkouts under one workspace')
+    require(host == repos[0] and ROOT == repos[3],
+            'Use the reviewed browser and Windows development checkouts')
+    require(not output.exists() and all(
+        not output.is_relative_to(checkout) or
+        (checkout == repos[2] and (checkout / 'out') in output.parents)
+        for checkout in repos),
+        'Choose a fresh output directory outside source trees or under updater out')
     for name, path in zip(REPOS, repos):
         origin = capture('git', '-C', path, 'remote', 'get-url', 'origin').lower().removesuffix('.git')
         require(origin in (f'https://github.com/perpetus/{name.lower()}',
@@ -526,8 +530,8 @@ def main():
     parser.add_argument('--version', help='Package-only version override for an equal-length maintenance bump')
     parser.add_argument('--output', type=Path, help='Fresh directory for the upload set and build evidence')
     parser.add_argument('--notes', type=Path, help='Reviewed release Markdown')
-    parser.add_argument('--public-root', type=Path, default=workspace / 'public',
-                        help='Root of the four reviewed, scrubbed source checkouts')
+    parser.add_argument('--public-root', type=Path, default=workspace,
+                        help='Workspace containing the four reviewed development checkouts')
     parser.add_argument('--host-root', type=Path, default=workspace / 'Krypton')
     parser.add_argument('--updater-root', type=Path, default=workspace / 'KryptonUpdater')
     parser.add_argument('--browser', type=Path, help='Existing staged development browser output')

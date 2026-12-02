@@ -234,7 +234,7 @@ def main():
         changed.append({'name': target.name,
                         'before_sha256': hashlib.sha256(content).hexdigest(),
                         'after_sha256': digest(target)})
-    for name in ('chrome.exe', 'chrome.dll', 'chrome_elf.dll'):
+    for name in ('chrome.exe', 'chrome.dll', 'chrome_elf.dll', 'setup.exe'):
         file, product = file_versions(destination / name)
         if file != args.version or product != engine:
             raise ValueError(f'Unexpected release or engine version: {name}')

@@ -4,8 +4,9 @@ import argparse
 import configparser
 from datetime import datetime, timezone
 import hashlib
+from itertools import groupby
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import shutil
 import subprocess
@@ -13,9 +14,13 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SKIP_DIRS = {'.git', '.agents', '.cache', '.codex', '.deps', '.serena', '.t3',
-             'docs', 'out', 'reference', 'rtk', 'node_modules', '__pycache__',
-             'ui-before', 'release-assets', '.release-staging'}
+SKIP_DIRS = {'.git', '.agents', '.cache', '.claude', '.codex', '.credentials',
+             '.cursor', '.deps', '.serena', '.t3', 'backup', 'backups', 'credentials', 'docs',
+             'evidence', 'private-notes', 'out', 'reference', 'rtk',
+             'node_modules', '__pycache__', 'ui-before', 'release-assets',
+             '.release-staging'}
+SKIP_NAMES = {'agents.md', 'claude.md', 'gemini.md', 'copilot-instructions.md',
+              'cmakeuserpresets.json'}
 SKIP_SUFFIXES = {'.dpapi', '.pfx', '.key', '.pem', '.pdb', '.obj', '.lib', '.exp',
                  '.log', '.exe', '.dll', '.msi', '.7z', '.zip', '.dmp', '.p12'}
 
@@ -59,12 +64,31 @@ def sign(path, updater, key=None):
     verify(path)
 
 
-def safe_source(path, relative):
-    return (path.is_file() and not path.is_symlink() and
-            not any(part in SKIP_DIRS for part in relative.parts) and
-            path.suffix.lower() not in SKIP_SUFFIXES and
-            path.name not in {'AGENTS.md', 'CLAUDE.md', 'CMakeUserPresets.json'} and
-            not path.name.startswith('.env'))
+def source_path(name):
+    parts = name.split('/')
+    if ('\\' in name or PureWindowsPath(name).drive or
+            any(part in ('', '.', '..') for part in parts)):
+        raise ValueError(f'Unsafe source path: {name}')
+    return PurePosixPath(name)
+
+
+def excluded_source(relative, *, root):
+    parts = tuple(part.casefold() for part in relative.parts)
+    return ((root and parts[0] == 'build') or
+            any(part in SKIP_DIRS or part.startswith('private-history-backup')
+                for part in parts) or
+            relative.suffix.lower() in SKIP_SUFFIXES or
+            parts[-1] in SKIP_NAMES or parts[-1].startswith('.env'))
+
+
+def check_source_archive_paths(entries):
+    for name in entries:
+        if name in ('SOURCE_MANIFEST.json', 'SOURCE_BUILD.md'):
+            continue
+        path = source_path(name)
+        if len(path.parts) < 2 or excluded_source(
+                PurePosixPath(*path.parts[1:]), root=True):
+            raise ValueError(f'Local-only path in source archive: {name}')
 
 
 def git_sources(directory, prefix, records, initial=False, upstream=None, expected=None):
@@ -78,38 +102,49 @@ def git_sources(directory, prefix, records, initial=False, upstream=None, expect
     if status.strip() or (expected and head != expected):
         raise ValueError(f'Source checkout is dirty or differs from its pin: {prefix}')
     records.append({'directory': prefix.as_posix(), 'commit': head})
-    entries = run('git', '-C', directory, 'ls-tree', '-r', '-z', head, capture=True)
+    entries = run('git', '--no-replace-objects', '-C', directory,
+                  'ls-tree', '-r', '-z', head, capture=True)
     for entry in entries.decode('utf-8').split('\0'):
         if not entry:
             continue
         header, name = entry.split('\t', 1)
         mode, kind, oid = header.split()
-        relative = Path(name)
-        if relative.is_absolute() or relative.drive or '..' in relative.parts:
-            raise ValueError('Unsafe Git source path')
-        if initial and relative.parts[0] == 'build':
-            continue
-        if any(part in SKIP_DIRS for part in relative.parts):
+        relative = source_path(name)
+        if excluded_source(relative, root=initial):
             continue
         path = directory / relative
         if kind == 'commit':
             if upstream and relative.as_posix() == 'upstream/helium-windows':
                 path = upstream
             yield from git_sources(path, prefix / relative, records, expected=oid)
-        elif kind == 'blob' and mode != '120000' and safe_source(path, relative):
-            if not path.resolve().is_relative_to(directory):
-                raise ValueError(f'Source path leaves checkout: {prefix / relative}')
-            yield path, prefix / relative, oid
+        elif kind == 'blob' and mode in ('100644', '100755'):
+            yield directory, prefix / relative, oid
 
 
-def committed_bytes(path, oid):
-    data = path.read_bytes()
-    algorithm = 'sha1' if len(oid) == 40 else 'sha256'
-    for candidate in (data, data.replace(b'\r\n', b'\n')):
-        header = f'blob {len(candidate)}\0'.encode('ascii')
-        if hashlib.new(algorithm, header + candidate).hexdigest() == oid:
-            return candidate
-    raise ValueError(f'Source file differs from the reviewed commit: {path.name}')
+def committed_sources(sources):
+    # Read the object IDs from the committed tree in archive path order.
+    ordered = sorted(sources, key=lambda item: item[1].as_posix())
+    for checkout, group in groupby(ordered, key=lambda item: item[0]):
+        command = ['git', '--no-replace-objects', '-C', str(checkout),
+                   'cat-file', '--batch']
+        with subprocess.Popen(command, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE) as reader:
+            try:
+                for _, name, oid in group:
+                    reader.stdin.write(oid.encode('ascii') + b'\n')
+                    reader.stdin.flush()
+                    header = reader.stdout.readline().split()
+                    if len(header) != 3 or header[:2] != [oid.encode('ascii'), b'blob']:
+                        raise ValueError(f'Missing committed source blob: {name}')
+                    size = int(header[2])
+                    data = reader.stdout.read(size)
+                    if len(data) != size or reader.stdout.read(1) != b'\n':
+                        raise ValueError(f'Incomplete committed source blob: {name}')
+                    yield name.as_posix(), data
+            finally:
+                reader.stdin.close()
+            if reader.wait():
+                raise subprocess.CalledProcessError(reader.returncode, command)
 
 
 def snapshot(output, browser, ui, updater, version, inputs, upstream=None, windows=None):
@@ -123,25 +158,21 @@ def snapshot(output, browser, ui, updater, version, inputs, upstream=None, windo
     inventory = []
     with zipfile.ZipFile(output, 'x', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
         used = set()
-        for path, name, oid in sorted(sources, key=lambda item: item[1].as_posix()):
-            relative = name.as_posix()
+        for relative, data in committed_sources(sources):
             if relative in used:
                 raise ValueError(f'Duplicate source path: {relative}')
             used.add(relative)
-            data = committed_bytes(path, oid)
             check_public_content(relative, data)
             inventory.append({'path': relative, 'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data)})
             archive.writestr(relative, data)
         archive.writestr('SOURCE_BUILD.md', (
             f'# Krypton {version} source snapshot\n\n'
-            'This snapshot includes the current Krypton browser layers, pinned upstream\n'
-            'Helium layers, KryptonUI, and KryptonUpdater source used for release preparation.\n'
+            'This snapshot includes the Krypton browser, its pinned upstream layers,\n'
+            'KryptonUI, KryptonUpdater and Windows release tooling.\n'
             'See SOURCE_MANIFEST.json for Git revisions and file hashes.\n\n'
-            'Extract the three project directories side by side. Follow Krypton/README.md\n'
-            'and Krypton/build.py for Chromium source/dependency retrieval and browser build\n'
-            'preparation. The exact Chromium release and download hashes are defined by\n'
-            'the bundled upstream/helium-windows/helium-chromium configuration. Chromium\n'
-            'and Windows toolchain downloads are not embedded in this snapshot.\n\n'
+            'Extract the project directories side by side. Follow Krypton/README.md\n'
+            'and Krypton/build.py for build preparation and dependency retrieval. The pinned\n'
+            'upstream configuration records the engine version and download hashes.\n\n'
             'Build KryptonUI with its CMake/dev.ps1 instructions, then build the Krypton\n'
             'browser and supply that output directory to KryptonUpdater/tools/build-offline.ps1.\n'
             'The updater uses static Poco from vcpkg, and Windows signing uses CNG/DPAPI.\n'
@@ -155,6 +186,7 @@ def snapshot(output, browser, ui, updater, version, inputs, upstream=None, windo
                     'files': inventory}
         archive.writestr('SOURCE_MANIFEST.json', json.dumps(manifest, indent=2) + '\n')
     with zipfile.ZipFile(output) as archive:
+        check_source_archive_paths(archive.namelist())
         if archive.testzip() is not None:
             raise ValueError('The source archive failed its CRC integrity check')
     return len(inventory)

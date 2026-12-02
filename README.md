@@ -43,7 +43,7 @@ and blocks ads before they load.
      installing without a connection.
 3. Close any open Krypton windows, run setup and follow the steps.
 
-The current version is **Krypton 0.22.1.2** on Chromium 158.0.8127.36. Both
+**Krypton 0.22.5.3** uses engine version 158.0.8127.88. Both
 installers include the native interface and the Microsoft runtimes Krypton
 needs. The `.7z`, `.delta` and `.json` files are for the automatic updater, so
 you don't need to download them.
@@ -68,9 +68,9 @@ Windows aren't supported yet.
 - **On-device translation and voice typing.**
 - **A command bar** for tabs, Spaces, history, bookmarks and actions.
 - **Screenshots, Notes and Easel** for capturing and organizing what you find.
-- **Chromium extensions** and themes to make it yours.
+- **Extensions and themes** to make it yours.
 
-Read the [0.22.1.2 release notes](https://github.com/perpetus/krypton-windows/releases/tag/v0.22.1.2)
+Read the [0.22.5.3 release notes](https://github.com/perpetus/krypton-windows/releases/tag/v0.22.5.3)
 or the full history on [krypton.run](https://krypton.run/whats-new/).
 
 ## Updates
@@ -84,7 +84,7 @@ Each installer has a `.sha256` checksum and a `.sig` signature. To check the
 checksum in PowerShell:
 
 ```powershell
-Get-FileHash .\KryptonSetup-0.22.1.2-offline-x64.exe -Algorithm SHA256
+Get-FileHash .\KryptonSetup-0.22.5.3-offline-x64.exe -Algorithm SHA256
 ```
 
 Compare the result with the `.sha256` file. Signatures use Krypton's release
