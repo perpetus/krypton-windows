@@ -188,6 +188,8 @@ def main():
         for pattern, _ in rules.items(section):
             if pattern.lower().endswith(('.pdb', '.lib', '.exp', '.obj')):
                 continue
+            if pattern == '*.*.*.*.manifest':
+                pattern = f'{previous}.manifest'
             inputs.update(path for path in browser.glob(pattern.replace('\\', '/'))
                           if path.is_file())
     inputs.update(browser.glob('*.dll'))

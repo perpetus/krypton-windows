@@ -299,6 +299,9 @@ def snapshot_inputs(browser, host):
     files = [host / 'version.txt', browser.parents[1] / 'chrome/VERSION',
              *(browser / name for name in ('args.gn', '.ninja_log', '.ninja_deps', 'chrome.exe',
                                            'chrome.dll', 'chrome_elf.dll', 'setup.exe'))]
+    release_marker = browser.parents[1] / 'chrome/KRYPTON_VERSION'
+    if release_marker.is_file():
+        files.append(release_marker)
     return {file: (file.stat().st_mtime_ns, digest(file)) for file in files}
 
 
