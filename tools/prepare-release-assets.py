@@ -312,8 +312,15 @@ def check_runtime(browser, host, ui_source, ui_dir):
     require(abi.read_bytes() == (browser.parents[1] / ABI_PATH).read_bytes(),
             'Prepared browser ABI differs from the owned host ABI')
     runtime.verify_manifest(browser, abi)
-    require(runtime.verify_runtime(browser) == runtime.verify_runtime(ui_dir),
+    ui_files = runtime.verify_runtime(browser)
+    require(ui_files == runtime.verify_runtime(ui_dir),
             'The staged browser and Release UI runtime differ')
+    for name, (size, expected) in runtime.FONT_FILES.items():
+        blob = subprocess.run(
+            ['git', '-C', ui_source, 'show', f'HEAD:{name}'],
+            check=True, capture_output=True).stdout
+        require(len(blob) == size and hashlib.sha256(blob).hexdigest() == expected,
+                f'Bundled interface font is missing or differs in the committed UI source: {name}')
     entries = []
     translations = browser / 'krypton_translation_manifest.json'
     speech = browser / 'krypton_speech_manifest.json'
@@ -333,7 +340,7 @@ def check_runtime(browser, host, ui_source, ui_dir):
         file = browser / name
         require(file.stat().st_size == item['size'] and digest(file) == item['sha256'],
                 f'Engine runtime does not match its build manifest: {name}')
-    return {item['name']: item['sha256'] for item in entries}
+    return {**ui_files, **{item['name']: item['sha256'] for item in entries}}
 
 
 def copy_notices(browser, staged, info, native, work, logs):
@@ -456,6 +463,13 @@ def prepare(args):
                    '--browser-dir', browser, '--ui-dir', ui_dir, '--version', release, '--output-dir', copy)
         staged = copy / 'src/out/Default'
         stage_record = copy / 'ui-release-inputs.json'
+        for name, expected in runtime.items():
+            if name.startswith('fonts/'):
+                target = staged / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(browser / name, target)
+                require(digest(target) == expected,
+                        f'Bundled interface font differs in the versioned staging copy: {name}')
         copy_notices(browser, staged, info, native_base, base, logs)
         require(stamp.file_versions(staged / 'chrome.exe') == (release, engine), 'Stamped browser version mismatch')
     build_installer_targets(updater, online, release, logs, 'online',
