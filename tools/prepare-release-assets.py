@@ -39,6 +39,7 @@ def load_module(name, path):
 
 stage = load_module('stage_release', ROOT / 'tools/stage-release.py')
 stamp = load_module('prepare_ui_release', ROOT / 'tools/prepare-ui-release.py')
+protocol = load_module('update_protocol', ROOT / 'tools/update-protocol.py')
 digest = stage.digest
 
 
@@ -76,11 +77,11 @@ def version(text):
     return tuple(map(int, parts))
 
 
-def asset_names(update):
+def asset_names(update, metadata, updates):
     release = update['version']
-    names = [METADATA, METADATA + '.sig', 'SHA256SUMS', 'SHA256SUMS.sig',
+    names = [*metadata, 'SHA256SUMS', 'SHA256SUMS.sig',
              f'KryptonSource-{release}.zip', f'KryptonSource-{release}.zip.sig',
-             update['full']['name'], *(delta['name'] for delta in update['deltas'])]
+             *(item['name'] for item in updates)]
     for kind in ('offline', 'web'):
         name = f'KryptonSetup-{release}-{kind}-x64.exe'
         names.extend((name, name + '.sha256', name + '.sig'))
@@ -99,23 +100,9 @@ def verify_payload_setup(archive, release):
 
 
 def verify_upload_set(directory):
-    update_path = directory / METADATA
-    stage.verify(update_path)
-    update = read_json(update_path)
+    update, metadata, updates = protocol.read_update_set(directory, stage.verify)
     release = update['version']
-    version(release)
-    require((update['repository'], update['channel'], update['tag']) ==
-            (REPOSITORY, 'stable', f'v{release}'), 'Unexpected signed update identity')
-    require(update['issued'] <= int(time.time()) < update['expires'], 'Signed update metadata is not current')
-    require(update['full']['name'] == f'KryptonUpdate-{release}-win-x64.7z', 'Wrong full package name')
-    for delta in update['deltas']:
-        require(delta['algorithm'] == 'zucchini' and version(delta['base_version']) < version(release)
-                and re.fullmatch(r'[0-9a-f]{64}', delta['base_sha256']), 'Invalid delta identity')
-        require(delta['name'] ==
-                f"KryptonUpdate-{delta['base_version']}-{delta['base_sha256'][:12]}-to-{release}-win-x64.delta",
-                'Wrong delta name')
-
-    expected = asset_names(update)
+    expected = asset_names(update, metadata, updates)
     plan = read_json(directory / 'release-assets.json')
     upload = (directory / 'UPLOAD-ASSETS.txt').read_text(encoding='utf-8-sig').splitlines()
     require(len(upload) == len(expected) and set(upload) == expected and upload == plan['assets'],
@@ -134,11 +121,13 @@ def verify_upload_set(directory):
             'Signed checksums must cover every other upload')
     for name, hash_value in checksums.items():
         require(digest(directory / name) == hash_value, f'Checksum mismatch: {name}')
-    for item in [update['full'], *update['deltas']]:
+    for item in updates:
         require(checksums[item['name']] == item['sha256']
                 and (directory / item['name']).stat().st_size == item['size'],
                 f"Update differs from its signed metadata: {item['name']}")
-    verify_payload_setup(directory / update['full']['name'], release)
+    for item in updates:
+        if item['name'].endswith('.7z'):
+            verify_payload_setup(directory / item['name'], release)
     for kind in ('offline', 'web'):
         name = f'KryptonSetup-{release}-{kind}-x64.exe'
         stage.verify(directory / name)
@@ -252,7 +241,14 @@ def published_base(directory, work, package_browser, logs, target_version):
     require(version(target_version) > version(release),
             'Release must be newer than the public stable version')
     full = f'KryptonUpdate-{release}-win-x64.7z'
-    names = (METADATA, METADATA + '.sig', full)
+    published = {item['name'] for item in remote['assets']}
+    content_published = protocol.CONTENT_METADATA in published
+    metadata_name = protocol.CONTENT_METADATA if content_published else METADATA
+    names = [metadata_name, metadata_name + '.sig', full]
+    prior_bridge = None
+    if content_published:
+        names += [METADATA, METADATA + '.sig']
+
     if directory is None:
         directory = work / 'download'
         directory.mkdir()
@@ -265,7 +261,7 @@ def published_base(directory, work, package_browser, logs, target_version):
         asset = assets[name]
         require(asset['state'] == 'uploaded' and path.stat().st_size == asset['size']
                 and 'sha256:' + digest(path) == asset['digest'], f'Published base asset mismatch: {name}')
-    metadata_path = directory / METADATA
+    metadata_path = directory / metadata_name
     stage.verify(metadata_path)
     info = read_json(metadata_path)
     require((info['repository'], info['channel'], info['version'], info['tag']) ==
@@ -279,8 +275,17 @@ def published_base(directory, work, package_browser, logs, target_version):
     stage.verify(manifest)
     record = work / 'package.json'
     save_json(record, {'browser_version': release, 'archive': str(archive),
-                       'archive_sha256': info['full']['sha256'], 'manifest': str(manifest)})
-    native = work / 'helium.7z'
+                       'archive_sha256': info['full']['sha256'], 'manifest': str(manifest),
+                       'manifest_signature': str(manifest) + '.sig'})
+    if content_published:
+        prior_bridge = directory / METADATA
+        stage.verify(prior_bridge)
+        bridge = read_json(prior_bridge)
+        require((bridge['schema'], bridge['version'], bridge['tag']) ==
+                (1, protocol.BRIDGE_VERSION, 'v' + protocol.BRIDGE_VERSION),
+                'Invalid permanent bridge identity')
+        require(bridge['sequence'] < info['sequence'], 'Bridge sequence did not precede v2')
+    native = work / ('krypton.7z' if content_published else 'helium.7z')
     run_logged(logs, 'extract-base-native', '7z', 'e', archive, native.name, f'-o{work}', '-y')
     native_entry = next(item for item in read_json(manifest)['files'] if item['path'] == native.name)
     require(native.stat().st_size == native_entry['size'] and digest(native) == native_entry['sha256'],
@@ -292,7 +297,7 @@ def published_base(directory, work, package_browser, logs, target_version):
     stage.verify(helper)
     patcher = work / 'KryptonPatch.exe'
     package_browser.extract_resource(helper, 107, patcher)
-    return info, record, patcher, native
+    return info, record, patcher, native, prior_bridge
 
 
 def snapshot_inputs(browser, host):
@@ -450,7 +455,7 @@ def prepare(args):
     base = work / 'published-base'
     logs.mkdir()
     base.mkdir(parents=True)
-    info, base_record, patcher, native_base = published_base(args.base_dir, base, packager, logs, release)
+    info, base_record, patcher, native_base, prior_bridge = published_base(args.base_dir, base, packager, logs, release)
     require(not any(item['tag_name'] == f'v{release}' for item in json.loads(
         capture('gh', 'api', f'repos/{REPOSITORY}/releases?per_page=100'))),
         'This release already exists. Choose a new version to prepare another stable update.')
@@ -486,9 +491,12 @@ def prepare(args):
                tools / 'prepare-prerequisites.ps1', '-BrowserDir', staged, '-OutputDir', prereqs,
                '-KryptonUiDir', repos[1], '-UiBinary', ui_dir / 'krypton_ui.dll')
     key = ('--key-path', args.key_path) if args.key_path else ()
+    bridge_build = ('--bridge',) if release == protocol.BRIDGE_VERSION else ()
+    stored_target = () if args.without_delta else ('--stored-delta-target',)
     run_logged(logs, 'package-browser', sys.executable, '-B', tools / 'package-browser.py', 'stage',
                '--browser-dir', staged, '--work-dir', work, '--updater', helpers / 'KryptonUpdater.exe',
-               '--uninstaller', helpers / 'KryptonUninstaller.exe', '--prerequisites-dir', prereqs, *key)
+               '--uninstaller', helpers / 'KryptonUninstaller.exe', '--prerequisites-dir', prereqs,
+               *bridge_build, *stored_target, *key)
     package_json = work / 'package.json'
     package = read_json(package_json)
     require(package['browser_version'] == release, 'Wrong packaged native version')
@@ -517,16 +525,28 @@ def prepare(args):
         extra = ('--package-json', package_json) if kind == 'offline' else ()
         run_logged(logs, f'verify-{kind}', sys.executable, '-B', tools / 'package-browser.py',
                    mode, '--installer', destination, *extra)
-    delta = ('--skip-deltas',) if args.without_delta else (
-        '--base-package-json', base_record, '--zucchini', patcher,
-        '--delta-generator', browser / 'KryptonDeltaGenerator.exe', '--delta-timeout-seconds', 900)
-    sequence = max(time.time_ns() // 1_000_000, info['sequence'] + 1)
-    run_logged(logs, 'prepare-signed-update', sys.executable, '-B', tools / 'prepare-release.py',
+    bridge = ('--bridge-package', work / 'bridge/package.json') if bridge_build else (
+        '--previous-bridge-metadata', prior_bridge)
+    require(bridge[1] is not None, 'Published stable has no verified legacy pointer')
+    bases = ('--base-package-json', base_record)
+    delta_mode = ('--without-delta',) if args.without_delta else ()
+    validation = ('--validation-dir', work / 'validation-only') if bridge_build else ()
+    sequence = max(time.time_ns() // 1_000_000, info['sequence'] + 2)
+    run_logged(logs, 'prepare-signed-update', sys.executable, '-B', tools / 'prepare-content-release.py',
                '--package-json', package_json, '--output-dir', dist / 'github',
-               '--sequence', sequence, *delta, *key)
-    signed = read_json(dist / 'github' / METADATA)
-    require(len(signed['deltas']) == (0 if args.without_delta else 1),
-            'Expected a verified delta. Review the delta log before choosing a full-only release.')
+               '--sequence', sequence, '--zucchini', patcher,
+               '--delta-generator', browser / 'KryptonDeltaGenerator.exe',
+               *bases, *bridge, *delta_mode, *validation, *key)
+    signed, _, _ = protocol.read_update_set(dist / 'github', stage.verify)
+    require(len(signed['deltas']) == (0 if args.without_delta or bridge_build else 1),
+            'Unexpected number of public v2 deltas.')
+    if bridge_build:
+        bridge_metadata = read_json(dist / 'github' / METADATA)
+        require(len(bridge_metadata['deltas']) == (0 if args.without_delta else 1),
+                'Expected the verified legacy bridge delta.')
+        if not args.without_delta:
+            require((work / 'validation-only/validation-only.json').is_file(),
+                    'The unpublished installed-base validation artifact is missing.')
     upload = output / 'github'
     stage_args = ('--browser-stage-record', stage_record) if stage_record else ()
     run_logged(logs, 'assemble-complete-upload-set', sys.executable, '-B', ROOT / 'tools/stage-release.py',
@@ -562,8 +582,19 @@ def main():
                         help='An explicitly reviewed removal from the previous native payload')
     parser.add_argument('--verify-only', type=Path, metavar='UPLOAD_DIR',
                         help='Check an existing signed upload set without building')
+    parser.add_argument('--plan-only', action='store_true',
+                        help='List assets from a signed local base without building or writing files')
     args = parser.parse_args()
-    if args.verify_only:
+    if args.plan_only:
+        if args.verify_only or not args.version or not args.base_dir:
+            parser.error('--plan-only requires --version and --base-dir')
+        record, metadata, assets = protocol.plan_updates(
+            args.base_dir.resolve(strict=True), args.version, args.without_delta,
+            stage.verify, digest, version)
+        record['assets'] = sorted(asset_names(record, metadata, assets))
+        record['upload_count'] = len(record['assets'])
+        print(json.dumps(record, indent=2))
+    elif args.verify_only:
         verify_upload_set(args.verify_only.resolve(strict=True))
     else:
         if not args.output or not args.notes:

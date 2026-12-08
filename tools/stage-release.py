@@ -4,6 +4,7 @@ import argparse
 import configparser
 from datetime import datetime, timezone
 import hashlib
+import importlib.util
 from itertools import groupby
 import json
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -222,9 +223,10 @@ def main():
         raise ValueError('Unexpected release repository, tag, or browser version')
     directory = args.output_dir or ROOT / 'release-assets' / tag
     directory.mkdir(parents=True, exist_ok=False)
-    update_metadata = dist / 'github/KryptonUpdate-win-x64.json'
-    verify(update_metadata)
-    signed = json.loads(update_metadata.read_text(encoding='utf-8'))
+    spec = importlib.util.spec_from_file_location('update_protocol', ROOT / 'tools/update-protocol.py')
+    protocol = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(protocol)
+    signed, metadata_files, updates = protocol.read_update_set(dist / 'github', verify)
     if (signed['tag'] != tag or signed['repository'] != plan['repository'] or
             signed['version'] != version or signed['channel'] != 'stable'):
         raise ValueError('Signed metadata does not describe this release')
@@ -260,8 +262,7 @@ def main():
         raise ValueError('The web setup checksum sidecar does not match')
     sources = [setup, Path(str(setup) + '.sig'), Path(str(setup) + '.sha256'),
                web, Path(str(web) + '.sig'), Path(str(web) + '.sha256')]
-    updates = [signed['full'], *signed['deltas']]
-    expected = [update_metadata.name, update_metadata.name + '.sig']
+    expected = list(metadata_files)
     for item in updates:
         name = item['name']
         if Path(name).name != name or Path(name).drive:

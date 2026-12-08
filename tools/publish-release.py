@@ -35,11 +35,17 @@ def sha256(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def verify_update_base(current, update, verifier):
-    names = (verifier.METADATA, verifier.METADATA + '.sig')
+def verify_update_base(current, update, verifier, directory):
+    available = {asset['name'] for asset in current['assets']}
+    primary = (verifier.protocol.CONTENT_METADATA if verifier.protocol.CONTENT_METADATA in available
+               else verifier.METADATA)
+    names = [primary, primary + '.sig']
+    if primary != verifier.METADATA:
+        names.extend((verifier.METADATA, verifier.METADATA + '.sig'))
     with tempfile.TemporaryDirectory(prefix='krypton-published-metadata-') as temporary:
+        patterns = [arg for name in names for arg in ('--pattern', name)]
         run('gh', 'release', 'download', current['tag_name'], '--repo', REPOSITORY,
-            '--dir', temporary, '--pattern', names[0], '--pattern', names[1])
+            '--dir', temporary, *patterns)
         for name in names:
             remote = next(asset for asset in current['assets'] if asset['name'] == name)
             file = Path(temporary) / name
@@ -49,15 +55,23 @@ def verify_update_base(current, update, verifier):
         metadata = Path(temporary) / names[0]
         verifier.stage.verify(metadata)
         base = verifier.read_json(metadata)
+        previous_bridge = None
+        if primary != verifier.METADATA:
+            pointer = Path(temporary) / verifier.METADATA
+            verifier.stage.verify(pointer)
+            previous_bridge = verifier.read_json(pointer)
     if (base['tag'] != current['tag_name'] or base['repository'] != REPOSITORY
             or base['channel'] != 'stable' or base['sequence'] >= update['sequence']):
         raise ValueError('The signed update sequence did not advance from the published stable release')
-    for delta in update['deltas']:
-        if delta['base_version'] == base['version'] and delta['base_sha256'] != base['full']['sha256']:
-            raise ValueError('The delta does not apply to the published stable package')
-    if update['deltas'] and not any(delta['base_version'] == base['version'] for delta in update['deltas']):
-        raise ValueError('The update provides no delta for the current stable release')
-
+    verifier.protocol.check_delta_base(base, update)
+    if update['schema'] == 2:
+        bridge = verifier.read_json(directory / verifier.METADATA)
+        if bridge['sequence'] <= base['sequence']:
+            raise ValueError('The bridge pointer did not advance the public release sequence')
+        if previous_bridge is None:
+            verifier.protocol.check_delta_base(base, bridge)
+        else:
+            verifier.protocol.check_bridge_continuity(previous_bridge, bridge)
 
 
 def main():
@@ -109,7 +123,7 @@ def main():
     current = api(f'{prefix}/releases/latest')
     if tuple(map(int, current['tag_name'].removeprefix('v').split('.'))) >= tuple(map(int, args.version.split('.'))):
         raise ValueError('The release version must be newer than the current stable release')
-    verify_update_base(current, update, verifier)
+    verify_update_base(current, update, verifier, directory)
     if args.draft_id:
         release = api(f'{prefix}/releases/{args.draft_id}')
     else:
@@ -180,21 +194,24 @@ def main():
         time.sleep(min(15, 2 ** attempt))
     check = directory / 'remote-check'
     check.mkdir(exist_ok=True)
-    for name in ('KryptonUpdate-win-x64.json', 'KryptonUpdate-win-x64.json.sig'):
+    primary = verifier.protocol.inputs(directory)
+    metadata_names = [primary]
+    if primary != verifier.METADATA:
+        metadata_names.append(verifier.METADATA)
+    for name in (asset for filename in metadata_names for asset in (filename, filename + '.sig')):
         request = urllib.request.Request(
             f'https://github.com/{REPOSITORY}/releases/latest/download/{name}',
             headers={'User-Agent': 'KryptonReleaseVerification/1.0'})
         for attempt in range(6):
             with urllib.request.urlopen(request, timeout=120) as response:
-                contents = response.read(2 * 1024 * 1024)
+                contents = response.read(16 * 1024 * 1024 + 1)
             if contents == (directory / name).read_bytes():
                 break
             if attempt == 5:
                 raise ValueError(f'The public latest download does not match: {name}')
             time.sleep(min(15, 2 ** attempt))
         (check / name).write_bytes(contents)
-    run('pwsh', '-NoProfile', '-File', ROOT / 'tools/Verify-Download.ps1',
-        '-Path', check / 'KryptonUpdate-win-x64.json')
+    verifier.protocol.read_update_set(check, verifier.stage.verify)
     report = {'url': published['html_url'], 'id': published['id'], 'tag': tag,
               'source_commit': head, 'verified_assets': local,
               'public_download_count': len(local) + 2,
