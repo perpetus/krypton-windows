@@ -35,10 +35,27 @@ PRIVATE_CONTENT = {
                                   rb'me/)(?!(?:public|preview)[\\/])[^\\/\s]+[\\/]'),
 }
 
+# Preserve reviewed, pinned upstream source bytes while scanning all other paths.
+REVIEWED_HOME_PATHS = {
+    'KryptonRS/third_party/gpui/crates/gpui_perf/src/scenarios/chat_patterns.rs':
+        'ee9d7b9ad4ffff818851695f8ef16f116a8ddc30740edca7c6e85a57e70eec68',
+    'KryptonRS/third_party/gpui/crates/path/src/path.rs':
+        '2317e3dd690120aa51e7bd9cb82e26d45fd4c54307500c2fbcba8becd8ff58e3',
+    'KryptonRS/third_party/gpui/crates/util/src/paths.rs':
+        'f7ba910428c32de4eb4c16d05ccfc353e4d8d6d0e520578eaa6aabe7d343b779',
+    'KryptonRS/third_party/gpui/crates/util/src/shell.rs':
+        '1c2191bf57f4904ad492e2b5ea58448316055c1c4e1f3a85f41c2e594b10519b',
+    'KryptonRS/third_party/gpui/crates/util_macros/src/util_macros.rs':
+        '99cb495dce08e09edbc06f5b642a23313d21005e737ba0ae8a081b00d1a3e3f5',
+}
+
 
 def check_public_content(path, content):
+    reviewed = REVIEWED_HOME_PATHS.get(path)
     for label, pattern in PRIVATE_CONTENT.items():
         if pattern.search(content):
+            if label == 'local user path' and reviewed == hashlib.sha256(content).hexdigest():
+                continue
             raise ValueError(f'{label} in {path}')
 
 
