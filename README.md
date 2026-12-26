@@ -43,7 +43,7 @@ and blocks ads before they load.
      installing without a connection.
 3. Close any open Krypton windows, run setup and follow the steps.
 
-**Krypton 0.23.0.3** uses engine version 159.0.8154.58. Both
+**Krypton 0.23.4.1** uses engine version 159.0.8154.112. Both
 installers include the native interface and the Microsoft runtimes Krypton
 needs. The `.7z`, `.delta` and `.json` files are for the automatic updater, so
 you don't need to download them.
@@ -84,7 +84,7 @@ Each installer has a `.sha256` checksum and a `.sig` signature. To check the
 checksum in PowerShell:
 
 ```powershell
-Get-FileHash .\KryptonSetup-0.23.0.3-offline-x64.exe -Algorithm SHA256
+Get-FileHash .\KryptonSetup-0.23.4.1-offline-x64.exe -Algorithm SHA256
 ```
 
 Compare the result with the `.sha256` file. Signatures use Krypton's release
@@ -100,7 +100,8 @@ profile data is kept.
 ## Source and credits
 
 Krypton is free software under the [GPL-3.0](LICENSE). Its browser and
-interface are developed in [Krypton](https://github.com/perpetus/Krypton) and
-[KryptonUI](https://github.com/perpetus/KryptonUI), and every release includes a
-signed source archive. Krypton is an independent project in active development.
+interface are developed in the [Krypton](https://github.com/perpetus/Krypton),
+[KryptonRS](https://github.com/perpetus/KryptonRS) and
+[KryptonUI](https://github.com/perpetus/KryptonUI) repositories. Every release
+includes a signed source archive. Krypton is an independent project in active development.
 [Credits and attribution](CREDITS.md)

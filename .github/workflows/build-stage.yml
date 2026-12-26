@@ -92,7 +92,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/download-artifact@v8.0.2
         with:
-          name: krypton-ui-runtime
+          name: krypton-interface-runtime
           path: ${{ runner.temp }}/ui-runtime
       - name: Compile production targets for this stage
         id: compile

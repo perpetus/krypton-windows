@@ -11,6 +11,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import shutil
 import subprocess
+import sys
 import zipfile
 
 
@@ -56,12 +57,14 @@ def verify(path):
     run('pwsh', '-NoProfile', '-File', ROOT / 'tools/Verify-Download.ps1', '-Path', path)
 
 
-def sign(path, updater, key=None):
+def sign(path, updater, key=None, hosted_key=None):
     arguments = ['pwsh', '-NoProfile', '-File', updater / 'tools/release-signing.ps1',
                  'sign', '-InputFile', path]
-    if key:
+    if hosted_key is not None:
+        arguments.append('-ReadKeyFromStdin')
+    elif key:
         arguments.extend(('-KeyPath', key))
-    run(*arguments)
+    subprocess.run(list(map(str, arguments)), check=True, input=hosted_key)
     verify(path)
 
 
@@ -98,9 +101,15 @@ def git_sources(directory, prefix, records, initial=False, upstream=None, expect
                 capture=True).decode().strip()).resolve() != directory:
         raise ValueError(f'Expected a Git checkout for {prefix}')
     head = run('git', '-C', directory, 'rev-parse', 'HEAD', capture=True).decode().strip()
+    # The distribution takes GPUI from its recorded Git object, with the
+    # separately tracked patches. Local builds apply those patches in place.
+    gpui = prefix.as_posix() == 'KryptonRS/third_party/gpui' and expected is not None
     status = run('git', '-C', directory, 'status', '--porcelain',
                  '--untracked-files=no', '--ignore-submodules=none', capture=True)
-    if status.strip() or (expected and head != expected):
+    if prefix.as_posix() == 'KryptonRS':
+        status = b'\n'.join(line for line in status.splitlines()
+                            if line != b' M third_party/gpui')
+    if (status.strip() and not gpui) or (expected and head != expected):
         raise ValueError(f'Source checkout is dirty or differs from its pin: {prefix}')
     records.append({'directory': prefix.as_posix(), 'commit': head})
     entries = run('git', '--no-replace-objects', '-C', directory,
@@ -148,10 +157,11 @@ def committed_sources(sources):
                 raise subprocess.CalledProcessError(reader.returncode, command)
 
 
-def snapshot(output, browser, ui, updater, version, inputs, upstream=None, windows=None):
+def snapshot(output, browser, ui, rs, updater, version, inputs, upstream=None, windows=None):
     records = []
     sources = list(git_sources(browser, Path('Krypton'), records, initial=True, upstream=upstream))
     sources += list(git_sources(ui, Path('KryptonUI'), records, initial=True))
+    sources += list(git_sources(rs, Path('KryptonRS'), records, initial=True))
     sources += list(git_sources(windows or ROOT, Path('KryptonWindows'), records, initial=True))
     sources += list(git_sources(updater, Path('KryptonUpdater'), records, initial=True))
     if not sources:
@@ -169,18 +179,23 @@ def snapshot(output, browser, ui, updater, version, inputs, upstream=None, windo
         archive.writestr('SOURCE_BUILD.md', (
             f'# Krypton {version} source snapshot\n\n'
             'This snapshot includes the Krypton browser, its pinned upstream layers,\n'
-            'KryptonUI, KryptonUpdater and Windows release tooling.\n'
+            'KryptonRS, KryptonUI, KryptonUpdater and Windows release tooling.\n'
             'See SOURCE_MANIFEST.json for Git revisions and file hashes.\n\n'
             'Extract the project directories side by side. Follow Krypton/README.md\n'
             'and Krypton/build.py for build preparation and dependency retrieval. The pinned\n'
             'upstream configuration records the engine version and download hashes.\n\n'
-            'Build KryptonUI with its CMake/dev.ps1 instructions, then build the Krypton\n'
-            'browser and supply that output directory to KryptonUpdater/tools/build-offline.ps1.\n'
+            'Build KryptonRS and KryptonUI as described in their READMEs, then build the\n'
+            'Krypton browser and supply that output directory to KryptonUpdater/tools/build-offline.ps1.\n'
+            'The snapshot contains the pinned GPUI source and separate patches under\n'
+            'KryptonRS/patches/gpui. The patch checker uses Git metadata. Use the reviewed\n'
+            'KryptonRS Git commit in SOURCE_MANIFEST.json, initialize its pinned GPUI\n'
+            'submodule, then run `cargo xtask gpui apply` from KryptonRS before building.\n'
             'The updater uses static Poco from vcpkg, and Windows signing uses CNG/DPAPI.\n'
             'Public trust keys are included. Private release keys, installed dependencies,\n'
             'compiled binaries, unrelated reference trees, and browser profiles are excluded.\n\n'
             'Krypton browser licensing is in Krypton/LICENSE and its third-party notices.\n'
-            'Native UI attributions are in KryptonUI/THIRD_PARTY_NOTICES.md. Preserve all\n'
+            'Interface attributions are in KryptonRS/THIRD_PARTY_NOTICES.md and\n'
+            'KryptonUI/THIRD_PARTY_NOTICES.md. Preserve all\n'
             'source-file and upstream copyright/license notices.\n'
         ))
         manifest = {'version': version, 'repositories': records, 'release_inputs': inputs,
@@ -198,8 +213,9 @@ def main():
     parser.add_argument('--updater-root', type=Path, default=ROOT.parent / 'KryptonUpdater')
     parser.add_argument('--browser-root', type=Path, default=ROOT.parent / 'Krypton')
     parser.add_argument('--ui-root', type=Path, default=ROOT.parent / 'KryptonUI')
-    parser.add_argument('--ui-binary', type=Path,
-                        help='Release UI DLL when public sources and build outputs are separate')
+    parser.add_argument('--rs-root', type=Path, default=ROOT.parent / 'KryptonRS')
+    parser.add_argument('--ui-dir', type=Path, required=True,
+                        help='Runtime directory with both Release interface modules')
     parser.add_argument('--upstream-root', type=Path,
                         help='Pinned upstream checkout when the browser submodule is not populated')
     parser.add_argument('--browser-stage-record', type=Path)
@@ -207,11 +223,18 @@ def main():
     parser.add_argument('--updater-source', type=Path, help='Reviewed updater source checkout')
     parser.add_argument('--output-dir', type=Path, help='New directory for all upload assets')
     parser.add_argument('--notes-file', type=Path, help='Reviewed release notes to copy beside upload files')
-    parser.add_argument('--key-path', type=Path)
+    key = parser.add_mutually_exclusive_group()
+    key.add_argument('--key-path', type=Path)
+    key.add_argument('--signing-key-stdin', action='store_true')
     parser.add_argument('--dist-dir', type=Path)
     parser.add_argument('--release-type', choices=('prerelease', 'stable'), default='prerelease',
                         help='GitHub release classification; stable is visible to the automatic updater')
     args = parser.parse_args()
+    hosted_key = None
+    if args.signing_key_stdin:
+        hosted_key = sys.stdin.buffer.readline(1025)
+        if not hosted_key.endswith(b'\n') or len(hosted_key) > 1024 or not hosted_key.strip():
+            raise ValueError('Hosted signing key input is missing or invalid')
     updater = args.updater_root.resolve(strict=True)
     dist = args.dist_dir.resolve(strict=True) if args.dist_dir else updater / 'out/dist'
     plan = json.loads((dist / 'github/release-assets.json').read_text(encoding='utf-8'))
@@ -238,10 +261,11 @@ def main():
     if update_archive.stat().st_size != signed['full']['size'] or digest(update_archive) != signed['full']['sha256']:
         raise ValueError('Update archive size/hash verification failed')
     runtime = json.loads((Path(plan['source_package']).parent / 'chromium-files.manifest.json').read_text(encoding='utf-8'))
-    ui_file = next(item for item in runtime['files'] if item['path'] == f'{version}/krypton_ui.dll')
-    ui_binary = args.ui_binary or args.ui_root / 'out/build/windows/bin/Release/krypton_ui.dll'
-    if digest(ui_binary) != ui_file['sha256']:
-        raise ValueError('The release package does not contain the current Release UI DLL')
+    packaged = {item['path']: item['sha256'] for item in runtime['files']}
+    interfaces = {name: packaged[f'{version}/{name}'] for name in ('ui.dll', 'ui_legacy.dll')}
+    for name, expected in interfaces.items():
+        if digest(args.ui_dir / name) != expected:
+            raise ValueError(f'The release package does not contain the current Release {name}')
     marker = Path(plan['source_package']).parent / 'payload/KryptonPackage.manifest'
     verify(marker)
     native_package = configparser.ConfigParser()
@@ -284,24 +308,24 @@ def main():
     source = directory / f'KryptonSource-{version}.zip'
     inputs = {'setup_sha256': setup_hash,
               'update_sha256': signed['full']['sha256'],
-              'krypton_ui_sha256': ui_file['sha256']}
+              'interface_sha256': interfaces}
     if args.browser_stage_record:
         staging = json.loads(args.browser_stage_record.read_text(encoding='utf-8'))
         if (staging['version'] != version or staging['engine_version'] != engine_version or
-                staging['krypton_ui_sha256'] != ui_file['sha256']):
+                staging['interface_sha256'] != interfaces):
             raise ValueError('The browser staging record does not match this release')
         inputs['browser_staging'] = {
             key: staging[key] for key in ('version', 'base_version', 'engine_version',
-                                          'krypton_ui_sha256', 'restamped') if key in staging
+                                          'interface_sha256', 'restamped') if key in staging
         }
-    source_count = snapshot(source, args.browser_root, args.ui_root,
+    source_count = snapshot(source, args.browser_root, args.ui_root, args.rs_root,
                             args.updater_source or updater, version, inputs,
                             args.upstream_root, args.windows_root)
-    sign(source, updater, args.key_path)
+    sign(source, updater, args.key_path, hosted_key)
     assets += [source.name, source.name + '.sig']
     sums = directory / 'SHA256SUMS'
     sums.write_bytes(('\n'.join(f'{digest(directory / name)}  {name}' for name in sorted(assets)) + '\n').encode('ascii'))
-    sign(sums, updater, args.key_path)
+    sign(sums, updater, args.key_path, hosted_key)
     assets += [sums.name, sums.name + '.sig']
     notes = f'releases/{tag}.md'
     if args.notes_file:
@@ -314,7 +338,7 @@ def main():
               'prerelease': args.release_type == 'prerelease',
               'version': version, 'engine_version': engine_version, 'assets': assets,
               'notes': notes, 'source_file_count': source_count,
-              'krypton_ui_sha256': ui_file['sha256'], 'setup_sha256': setup_hash,
+              'interface_sha256': interfaces, 'setup_sha256': setup_hash,
               'update_metadata_expires': datetime.fromtimestamp(signed['expires'], timezone.utc).isoformat()}
     (directory / 'release-assets.json').write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
     print(json.dumps(record, indent=2))

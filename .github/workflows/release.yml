@@ -10,6 +10,10 @@ on:
         description: Native UI source revision
         type: string
         default: main
+      rs-ref:
+        description: Default interface source revision
+        type: string
+        default: main
       updater-ref:
         description: Installer/updater source revision
         type: string
@@ -27,6 +31,7 @@ jobs:
     outputs:
       browser: ${{ steps.resolve.outputs.browser }}
       ui: ${{ steps.resolve.outputs.ui }}
+      rs: ${{ steps.resolve.outputs.rs }}
       updater: ${{ steps.resolve.outputs.updater }}
       version: ${{ steps.resolve.outputs.version }}
       base-version: ${{ steps.resolve.outputs.base-version }}
@@ -37,6 +42,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BROWSER_REF: ${{ inputs.browser-ref }}
           UI_REF: ${{ inputs.ui-ref }}
+          RS_REF: ${{ inputs.rs-ref }}
           UPDATER_REF: ${{ inputs.updater-ref }}
         shell: python
         run: |
@@ -44,7 +50,7 @@ jobs:
           def api(path):
               return json.loads(subprocess.check_output(['gh', 'api', path], text=True))
           revisions = {}
-          for name, repository, value in [('browser', 'Krypton', 'BROWSER_REF'), ('ui', 'KryptonUI', 'UI_REF'), ('updater', 'KryptonUpdater', 'UPDATER_REF')]:
+          for name, repository, value in [('browser', 'Krypton', 'BROWSER_REF'), ('ui', 'KryptonUI', 'UI_REF'), ('rs', 'KryptonRS', 'RS_REF'), ('updater', 'KryptonUpdater', 'UPDATER_REF')]:
               ref = os.environ[value]
               if not re.fullmatch(r'[A-Za-z0-9._/-]+', ref) or '..' in ref:
                   raise SystemExit('Invalid source revision')
@@ -72,12 +78,14 @@ jobs:
     with:
       browser-ref: ${{ needs.source.outputs.browser }}
       ui-ref: ${{ needs.source.outputs.ui }}
+      rs-ref: ${{ needs.source.outputs.rs }}
       updater-ref: ${{ needs.source.outputs.updater }}
   package:
     needs: [source, build]
     uses: perpetus/KryptonUpdater/.github/workflows/package.yml@main
     with:
       browser-commit: ${{ needs.build.outputs.browser-commit }}
+      rs-commit: ${{ needs.source.outputs.rs }}
       updater-ref: ${{ needs.source.outputs.updater }}
       base-version: ${{ needs.source.outputs.base-version }}
   publish:

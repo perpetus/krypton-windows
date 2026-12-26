@@ -153,18 +153,22 @@ def stamp(path, previous, target):
             'after_sha256': digest(path), 'unchanged_sections': code_hashes}
 
 
+# The browser loads one of these and offers the other in Settings.
+INTERFACES = ('ui.dll', 'ui_legacy.dll')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--browser-dir', type=Path, required=True)
     parser.add_argument('--ui-dir', type=Path, required=True,
-                        help='Built Release UI runtime directory')
+                        help='Runtime directory with both Release interface modules')
     parser.add_argument('--output-dir', type=Path, required=True)
     parser.add_argument('--version', required=True)
     args = parser.parse_args()
     browser = args.browser_dir.resolve(strict=True)
     ui = args.ui_dir.resolve(strict=True)
     output = args.output_dir.resolve()
-    previous, engine = file_versions(browser / 'chrome.exe')
+    previous, engine = file_versions(browser / 'krypton.exe')
     if not re.fullmatch(r'\d+\.\d+\.\d+\.\d+', args.version):
         parser.error('Expected a canonical four-part release version')
     if (len(previous) != len(args.version) or
@@ -207,9 +211,9 @@ def main():
     target_manifest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source_root / distribution, target_manifest)
     shutil.copy2(source_root / 'LICENSE', output / 'src/LICENSE')
-    for name in ('krypton_ui.dll', 'Microsoft.WindowsAppRuntime.Bootstrap.dll'):
+    for name in (*INTERFACES, 'Microsoft.WindowsAppRuntime.Bootstrap.dll'):
         shutil.copy2(ui / name, destination / name)
-    controlled = {'chrome.exe', 'chrome.dll', 'chrome_elf.dll', 'chrome_proxy.exe',
+    controlled = {'krypton.exe', 'krypton.dll', 'chrome_elf.dll', 'chrome_proxy.exe',
                   'setup.exe', 'elevation_service.exe', 'notification_helper.exe',
                   'elevated_tracing_service.exe', 'chrome_pwa_launcher.exe',
                   'eventlog_provider.dll', 'chrome_wer.dll', 'chromedriver.exe'}
@@ -236,16 +240,17 @@ def main():
         changed.append({'name': target.name,
                         'before_sha256': hashlib.sha256(content).hexdigest(),
                         'after_sha256': digest(target)})
-    for name in ('chrome.exe', 'chrome.dll', 'chrome_elf.dll', 'setup.exe'):
+    for name in ('krypton.exe', 'krypton.dll', 'chrome_elf.dll', 'setup.exe'):
         file, product = file_versions(destination / name)
         if file != args.version or product != engine:
             raise ValueError(f'Unexpected release or engine version: {name}')
-    expected_ui = digest(ui / 'krypton_ui.dll')
-    if digest(destination / 'krypton_ui.dll') != expected_ui:
-        raise ValueError('Staged UI DLL differs from the Release build')
+    interfaces = {name: digest(ui / name) for name in INTERFACES}
+    for name, expected in interfaces.items():
+        if digest(destination / name) != expected:
+            raise ValueError(f'Staged interface differs from the Release build: {name}')
     record = {'version': args.version, 'base_version': previous,
               'engine_version': engine, 'browser_dir': str(destination),
-              'krypton_ui_sha256': expected_ui, 'restamped': changed,
+              'interface_sha256': interfaces, 'restamped': changed,
               'inputs': copies}
     (output / 'ui-release-inputs.json').write_text(
         json.dumps(record, indent=2) + '\n', encoding='utf-8')

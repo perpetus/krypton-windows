@@ -8,6 +8,9 @@ on:
       ui-ref:
         type: string
         required: true
+      rs-ref:
+        type: string
+        required: true
       updater-ref:
         type: string
         required: true
@@ -24,6 +27,53 @@ jobs:
     uses: perpetus/KryptonUI/.github/workflows/build.yml@main
     with:
       ref: ${{ inputs.ui-ref }}
+  interface:
+    needs: ui
+    runs-on: windows-2025-vs2026
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: perpetus/KryptonRS
+          ref: ${{ inputs.rs-ref }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: krypton-ui-runtime
+          path: ${{ runner.temp }}/ui-runtime
+      - name: Build and record the default interface
+        shell: pwsh
+        env:
+          RS_COMMIT: ${{ inputs.rs-ref }}
+          RUNTIME: ${{ runner.temp }}/ui-runtime
+        run: |
+          if ((git rev-parse HEAD) -ne $env:RS_COMMIT -or $LASTEXITCODE -ne 0) { throw 'Unexpected interface revision.' }
+          $manifestPath = Join-Path $env:RUNTIME 'runtime-manifest.json'
+          $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json -AsHashtable
+          $abi = (Get-FileHash -LiteralPath (Join-Path $env:RUNTIME 'abi.h') -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($abi -ne $manifest.abi_sha256 -or -not (Select-String -Quiet -SimpleMatch $abi crates/kr_abi_types/src/generated.rs)) {
+            throw 'The interface modules use different ABI headers.'
+          }
+          cargo xtask gpui apply
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked -p kr_embed --release --features embed-shell
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B tools/gen_crate_licenses.py --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $target = Join-Path $env:RUNTIME 'ui.dll'
+          Copy-Item -LiteralPath 'target/release/ui.dll' -Destination $target
+          $manifest.files['ui.dll'] = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
+          $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $manifestPath -Encoding utf8NoBOM
+          $infoPath = Join-Path $env:RUNTIME 'build-info.json'
+          $info = Get-Content -Raw -LiteralPath $infoPath | ConvertFrom-Json -AsHashtable
+          $info['rs_commit'] = $env:RS_COMMIT
+          $info | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $infoPath -Encoding utf8NoBOM
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: krypton-interface-runtime
+          path: ${{ runner.temp }}/ui-runtime/
+          if-no-files-found: error
+          retention-days: 14
   installer-preflight:
     needs: ui
     uses: perpetus/KryptonUpdater/.github/workflows/preflight.yml@main
@@ -31,7 +81,7 @@ jobs:
       ref: ${{ inputs.updater-ref }}
 
   build-1:
-    needs: [ui, installer-preflight]
+    needs: [ui, interface, installer-preflight]
     uses: ./.github/workflows/build-stage.yml
     with:
       browser-ref: ${{ inputs.browser-ref }}

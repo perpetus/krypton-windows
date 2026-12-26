@@ -19,7 +19,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY = 'perpetus/krypton-windows'
 METADATA = 'KryptonUpdate-win-x64.json'
-REPOS = ('Krypton', 'KryptonUI', 'KryptonUpdater', 'krypton-windows')
+REPOS = ('Krypton', 'KryptonUI', 'KryptonUpdater', 'krypton-windows', 'KryptonRS')
 ABI_PATH = 'chrome/browser/ui/krypton_ui/include/krypton_ui/abi.h'
 NOTICE_FILES = ('LICENSE', 'README.chromium', 'ThirdPartyNotices.txt', 'Privacy.md',
                 'notices/*/LICENSE', 'notices/*/README.chromium')
@@ -171,7 +171,7 @@ def verify_public_revisions(directory, update, windows_head):
     revisions = manifest['release_inputs'].get('public_source_commits')
     if revisions is None:
         revisions = {item['directory']: item['commit'] for item in manifest['repositories']}
-    for repository in ('Krypton', 'KryptonUI', 'KryptonUpdater', 'KryptonWindows'):
+    for repository in ('Krypton', 'KryptonUI', 'KryptonUpdater', 'KryptonWindows', 'KryptonRS'):
         sha = revisions[repository]
         require(re.fullmatch(r'[0-9a-f]{40}', sha), f'Invalid source pin for {repository}')
         if repository == 'KryptonWindows':
@@ -302,8 +302,8 @@ def published_base(directory, work, package_browser, logs, target_version):
 
 def snapshot_inputs(browser, host):
     files = [host / 'version.txt', browser.parents[1] / 'chrome/VERSION',
-             *(browser / name for name in ('args.gn', '.ninja_log', '.ninja_deps', 'chrome.exe',
-                                           'chrome.dll', 'chrome_elf.dll', 'setup.exe'))]
+             *(browser / name for name in ('args.gn', '.ninja_log', '.ninja_deps', 'krypton.exe',
+                                           'krypton.dll', 'chrome_elf.dll', 'setup.exe'))]
     release_marker = browser.parents[1] / 'chrome/KRYPTON_VERSION'
     if release_marker.is_file():
         files.append(release_marker)
@@ -392,12 +392,21 @@ def verify_native_inventory(work, native_base, base_version, release, runtime, a
             relative = relative.replace(f'/{base_version}.manifest', f'/{release}.manifest')
             previous.add(relative)
     require(previous, 'Could not read the previous native package inventory')
-    missing = previous - files.keys()
+    replacements = {
+        'chrome.exe': 'krypton.exe',
+        'chrome.VisualElementsManifest.xml': 'krypton.VisualElementsManifest.xml',
+        f'{release}/chrome.dll': f'{release}/krypton.dll',
+        f'{release}/krypton_ui.dll': f'{release}/ui_legacy.dll',
+    }
+    renamed = {old: new for old, new in replacements.items()
+               if old in previous and old not in files and new in files}
+    missing = previous - files.keys() - renamed.keys()
     require(missing == set(allowed_missing),
             f'Previous payload removals differ from the approved list: {sorted(missing)}')
     save_json(work / 'runtime-inventory-comparison.json',
               {'previous_files': len(previous), 'new_files': len(files),
-               'removed': sorted(missing), 'added': sorted(files.keys() - previous)})
+               'removed': sorted(missing), 'renamed': renamed,
+               'added': sorted((files.keys() - previous).difference(renamed.values()))})
 
 
 def prepare(args):
@@ -415,7 +424,7 @@ def prepare(args):
     public = args.public_root
     repos = [(public / name).resolve(strict=True) for name in REPOS]
     require(all(checkout.parent == public for checkout in repos),
-            'Expected the four reviewed checkouts under one workspace')
+            'Expected the five reviewed checkouts under one workspace')
     require(host == repos[0] and ROOT == repos[3],
             'Use the reviewed browser and Windows development checkouts')
     require(not output.exists() and all(
@@ -435,7 +444,7 @@ def prepare(args):
             not capture('git', '-C', updater, 'status', '--porcelain', '--untracked-files=no'),
             'The updater used for the build must match the reviewed public source tree')
     packager = load_module('package_browser', updater / 'tools/package-browser.py')
-    compiled, engine = stamp.file_versions(browser / 'chrome.exe')
+    compiled, engine = stamp.file_versions(browser / 'krypton.exe')
     release = args.version or compiled
     version(release)
     require(compiled == (host / 'version.txt').read_text().strip() ==
@@ -476,7 +485,7 @@ def prepare(args):
                 require(digest(target) == expected,
                         f'Bundled interface font differs in the versioned staging copy: {name}')
         copy_notices(browser, staged, info, native_base, base, logs)
-        require(stamp.file_versions(staged / 'chrome.exe') == (release, engine), 'Stamped browser version mismatch')
+        require(stamp.file_versions(staged / 'krypton.exe') == (release, engine), 'Stamped browser version mismatch')
     build_installer_targets(updater, online, release, logs, 'online',
                             ('KryptonWebSetup', 'KryptonUpdater', 'KryptonUninstaller'),
                             browser / 'KryptonPatch.exe',
@@ -489,13 +498,14 @@ def prepare(args):
     prereqs = work / 'prerequisites'
     run_logged(logs, 'verify-prerequisites', 'pwsh', '-NoProfile', '-File',
                tools / 'prepare-prerequisites.ps1', '-BrowserDir', staged, '-OutputDir', prereqs,
-               '-KryptonUiDir', repos[1], '-UiBinary', ui_dir / 'krypton_ui.dll')
+               '-KryptonUiDir', repos[1], '-UiBinary', ui_dir / 'ui_legacy.dll')
     key = ('--key-path', args.key_path) if args.key_path else ()
     bridge_build = ('--bridge',) if release == protocol.BRIDGE_VERSION else ()
     stored_target = () if args.without_delta else ('--stored-delta-target',)
     run_logged(logs, 'package-browser', sys.executable, '-B', tools / 'package-browser.py', 'stage',
                '--browser-dir', staged, '--work-dir', work, '--updater', helpers / 'KryptonUpdater.exe',
                '--uninstaller', helpers / 'KryptonUninstaller.exe', '--prerequisites-dir', prereqs,
+               '--krypton-rs-dir', repos[4],
                *bridge_build, *stored_target, *key)
     package_json = work / 'package.json'
     package = read_json(package_json)
@@ -551,7 +561,8 @@ def prepare(args):
     stage_args = ('--browser-stage-record', stage_record) if stage_record else ()
     run_logged(logs, 'assemble-complete-upload-set', sys.executable, '-B', ROOT / 'tools/stage-release.py',
                '--browser-root', repos[0], '--ui-root', repos[1], '--updater-source', repos[2],
-               '--windows-root', repos[3], '--updater-root', updater, '--ui-binary', ui_dir / 'krypton_ui.dll',
+               '--rs-root', repos[4],
+               '--windows-root', repos[3], '--updater-root', updater, '--ui-dir', ui_dir,
                '--dist-dir', dist, '--output-dir', upload, '--notes-file', args.notes,
                '--release-type', 'stable', *stage_args, *key)
     require(snapshot_inputs(browser, host) == before, 'The development browser or tracking changed during packaging')
@@ -568,11 +579,13 @@ def main():
     parser.add_argument('--output', type=Path, help='Fresh directory for the upload set and build evidence')
     parser.add_argument('--notes', type=Path, help='Reviewed release Markdown')
     parser.add_argument('--public-root', type=Path, default=workspace,
-                        help='Workspace containing the four reviewed development checkouts')
+                        help='Workspace containing the five reviewed development checkouts')
     parser.add_argument('--host-root', type=Path, default=workspace / 'Krypton')
     parser.add_argument('--updater-root', type=Path, default=workspace / 'KryptonUpdater')
     parser.add_argument('--browser', type=Path, help='Existing staged development browser output')
-    parser.add_argument('--ui-dir', type=Path, default=workspace / 'KryptonUI/out/build/release-max/bin/Release')
+    parser.add_argument('--ui-dir', type=Path,
+                        default=workspace / 'Krypton/build/src/krypton_ui_runtime',
+                        help='Runtime directory with both Release interface modules')
     parser.add_argument('--base-dir', type=Path, help='Cached files from the latest public stable release')
     parser.add_argument('--key-path', type=Path, help='Path to the existing DPAPI signing key')
     parser.add_argument('--initialize-updater-graphs', action='store_true',

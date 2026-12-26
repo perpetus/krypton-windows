@@ -13,6 +13,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -84,8 +85,8 @@ def stage_browser_payload(output, report):
     # Local dependency closure, native setup, driver, and the static patch helper.
     selected.update(output.glob('*.dll'))
     selected.update(output / name for name in (
-        'chrome.exe', 'chromedriver.exe', 'setup.exe', 'mini_installer.exe',
-        'zucchini.exe', 'KryptonPatch.exe'))
+        'krypton.exe', 'chromedriver.exe', 'setup.exe', 'mini_installer.exe',
+        'zucchini.exe', 'KryptonPatch.exe', 'KryptonDeltaGenerator.exe'))
     selected.update(output / relative for relative in ui_runtime.RUNTIME_FILES)
     for component in ('krypton_bergamot', 'krypton_moonshine', 'krypton_onnxruntime'):
         notices = layout.SOURCE_TREE / 'third_party' / component
@@ -124,6 +125,9 @@ def main():
     info = json.loads((runtime / 'build-info.json').read_text(encoding='utf-8'))
     if info.get('repository') != 'perpetus/KryptonUI' or info.get('commit') != args.ui_commit:
         raise ValueError('UI runtime source revision differs from the upstream job output')
+    rs_commit = info.get('rs_commit', '')
+    if not re.fullmatch(r'[0-9a-f]{40}', rs_commit):
+        raise ValueError('The default interface runtime must record its source revision')
     build = load_build()
     output = layout.SOURCE_TREE / 'out/Default'
     ninja = shutil.which(os.environ.get('KRYPTON_NINJA') or 'ninja')
@@ -158,7 +162,7 @@ def main():
     stage_runtime(runtime)
     os.chdir(layout.SOURCE_TREE)
     command = (ninja, '-C', 'out/Default', 'chrome', 'chromedriver',
-               'setup', 'mini_installer', 'zucchini', 'KryptonPatch.exe')
+               'setup', 'mini_installer', 'zucchini', 'KryptonPatch.exe', 'KryptonDeltaGenerator.exe')
     if args.stage_started_at:
         remaining = int(args.stage_started_at + 5 * 60 * 60 - time.time())
         if remaining < 60:
@@ -166,8 +170,8 @@ def main():
         build._run_build_process_timeout(*command, timeout=remaining)
     else:
         build._run_build_process(*command)
-    for name in ('chrome.exe', 'chrome.dll', 'chromedriver.exe', 'setup.exe',
-                 'mini_installer.exe', 'zucchini.exe', 'KryptonPatch.exe'):
+    for name in ('krypton.exe', 'krypton.dll', 'chromedriver.exe', 'setup.exe',
+                 'mini_installer.exe', 'zucchini.exe', 'KryptonPatch.exe', 'KryptonDeltaGenerator.exe'):
         path = output / name
         if not path.is_file() or path.stat().st_size == 0:
             raise ValueError(f'Missing production output: {path}')
@@ -181,6 +185,7 @@ def main():
         'commit': subprocess.run(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'],
                                  check=True, capture_output=True, text=True).stdout.strip(),
         'ui_commit': args.ui_commit,
+        'rs_commit': rs_commit,
         'chromium_version': layout.chromium_version(),
         'product_version': layout.KRYPTON_VERSION.read_text(encoding='utf-8').strip(),
         'runtime': ui_runtime.verify_runtime(output),
