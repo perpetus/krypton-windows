@@ -27,6 +27,10 @@ on:
         description: Ignore the progress of earlier runs
         type: boolean
         default: false
+      replace:
+        description: Stop a build of the same processor that is still running
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -58,7 +62,7 @@ jobs:
     # One build per processor, so one can restart while the other continues.
     concurrency:
       group: krypton-windows-test-build-${{ matrix.processor }}
-      cancel-in-progress: false
+      cancel-in-progress: ${{ inputs.replace }}
     permissions:
       contents: read
       actions: write
