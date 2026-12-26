@@ -1,0 +1,105 @@
+name: Build for one processor
+
+# One stage after another until the build is finished. A stage that runs out of
+# time hands over to the next one; a stage that fails ends the build.
+on:
+  workflow_call:
+    inputs:
+      browser-commit:
+        type: string
+        required: true
+      processor:
+        type: string
+        required: true
+      scope:
+        type: string
+        default: browser
+      fresh:
+        type: boolean
+        default: false
+      release-ui-commit:
+        description: Build for a release, with the interface of this KryptonUI revision
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  stage-1:
+    uses: ./.github/workflows/stage.yml
+    with: &inputs
+      browser-commit: ${{ inputs.browser-commit }}
+      processor: ${{ inputs.processor }}
+      scope: ${{ inputs.scope }}
+      fresh: ${{ inputs.fresh }}
+      release-ui-commit: ${{ inputs.release-ui-commit }}
+  stage-2:
+    needs: stage-1
+    if: needs.stage-1.outputs.finished == 'false'
+    uses: ./.github/workflows/stage.yml
+    with: *inputs
+  stage-3:
+    needs: stage-2
+    if: needs.stage-2.outputs.finished == 'false'
+    uses: ./.github/workflows/stage.yml
+    with: *inputs
+  stage-4:
+    needs: stage-3
+    if: needs.stage-3.outputs.finished == 'false'
+    uses: ./.github/workflows/stage.yml
+    with: *inputs
+  stage-5:
+    needs: stage-4
+    if: needs.stage-4.outputs.finished == 'false'
+    uses: ./.github/workflows/stage.yml
+    with: *inputs
+  stage-6:
+    needs: stage-5
+    if: needs.stage-5.outputs.finished == 'false'
+    uses: ./.github/workflows/stage.yml
+    with: *inputs
+  stage-7:
+    needs: stage-6
+    if: needs.stage-6.outputs.finished == 'false'
+    uses: ./.github/workflows/stage.yml
+    with: *inputs
+  stage-8:
+    needs: stage-7
+    if: needs.stage-7.outputs.finished == 'false'
+    uses: ./.github/workflows/stage.yml
+    with: *inputs
+  stage-9:
+    needs: stage-8
+    if: needs.stage-8.outputs.finished == 'false'
+    uses: ./.github/workflows/stage.yml
+    with: *inputs
+  stage-10:
+    needs: stage-9
+    if: needs.stage-9.outputs.finished == 'false'
+    uses: ./.github/workflows/stage.yml
+    with: *inputs
+  stage-11:
+    needs: stage-10
+    if: needs.stage-10.outputs.finished == 'false'
+    uses: ./.github/workflows/stage.yml
+    with: *inputs
+  stage-12:
+    needs: stage-11
+    if: needs.stage-11.outputs.finished == 'false'
+    uses: ./.github/workflows/stage.yml
+    with: *inputs
+
+  result:
+    needs: [stage-1, stage-2, stage-3, stage-4, stage-5, stage-6,
+            stage-7, stage-8, stage-9, stage-10, stage-11, stage-12]
+    if: ${{ !cancelled() && !failure() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require a finished build
+        if: ${{ !contains(needs.*.outputs.finished, 'true') }}
+        run: |
+          echo '::error::The build needs more time. Start it again; it continues from the saved progress.'
+          exit 1

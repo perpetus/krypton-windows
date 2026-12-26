@@ -1,0 +1,101 @@
+name: Build one stage
+
+# A hosted job ends after six hours. The steps that prepare, restore, compile and
+# save are shared by every system: .github/actions/build-stage in Krypton.
+on:
+  workflow_call:
+    inputs:
+      browser-commit:
+        type: string
+        required: true
+      processor:
+        type: string
+        required: true
+      scope:
+        type: string
+        default: browser
+      fresh:
+        type: boolean
+        default: false
+      release-ui-commit:
+        type: string
+        default: ''
+    outputs:
+      finished:
+        value: ${{ jobs.build.outputs.finished }}
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  build:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 358
+    outputs:
+      finished: ${{ steps.build.outputs.finished }}
+    env:
+      KRYPTON_SOURCE_ROOT: C:/krypton
+    steps:
+      - name: Record the start and keep line endings
+        id: start
+        shell: pwsh
+        run: |
+          "seconds=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())" >> $env:GITHUB_OUTPUT
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+          git config --global core.longpaths true
+      - uses: actions/checkout@v7.0.1
+        with:
+          path: automation
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: perpetus/Krypton
+          ref: ${{ inputs.browser-commit }}
+          submodules: recursive
+          path: browser
+          persist-credentials: false
+      - uses: ./automation/.github/actions/prepare-windows
+      - name: Download the interface built for this release
+        if: inputs.release-ui-commit != ''
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: krypton-interface-runtime
+          path: ${{ runner.temp }}/ui-runtime
+      - name: Check the interface
+        if: inputs.release-ui-commit != ''
+        shell: pwsh
+        env:
+          RUNTIME: ${{ runner.temp }}/ui-runtime
+          UI_COMMIT: ${{ inputs.release-ui-commit }}
+        run: python automation/tools/ci/release_payload.py check --runtime $env:RUNTIME --ui-commit $env:UI_COMMIT
+      - uses: ./browser/.github/actions/build-stage
+        id: build
+        with:
+          target: windows-${{ inputs.processor }}
+          root: C:/krypton
+          started: ${{ steps.start.outputs.seconds }}
+          scope: ${{ inputs.scope }}
+          fresh: ${{ inputs.fresh }}
+          interface-runtime: ${{ inputs.release-ui-commit != '' && format('{0}/ui-runtime', runner.temp) || '' }}
+          build-targets: ${{ inputs.release-ui-commit != '' && 'chrome chromedriver setup mini_installer zucchini KryptonPatch.exe KryptonDeltaGenerator.exe' || '' }}
+          package: ${{ inputs.release-ui-commit == '' }}
+      - name: Collect the files for the installer
+        id: payload
+        if: inputs.release-ui-commit != '' && steps.build.outputs.finished == 'true'
+        shell: pwsh
+        env:
+          RUNTIME: ${{ runner.temp }}/ui-runtime
+          UI_COMMIT: ${{ inputs.release-ui-commit }}
+        run: python automation/tools/ci/release_payload.py collect --runtime $env:RUNTIME --ui-commit $env:UI_COMMIT --payload C:/krypton/build/ci/browser-payload
+      - name: Upload the files for the installer
+        if: steps.payload.outcome == 'success'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: krypton-windows-x64-build
+          path: C:/krypton/build/ci/browser-payload/
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7

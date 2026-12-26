@@ -1,14 +1,8 @@
-name: Prepare hosted Windows build
+name: Prepare hosted Windows machine
 description: Set up the same source path, SDK and native Ninja for every stage
 runs:
   using: composite
   steps:
-    - name: Record stage start
-      shell: pwsh
-      run: '"KRYPTON_STAGE_STARTED_AT=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())" >> $env:GITHUB_ENV'
-    - uses: actions/setup-python@v7.1.0
-      with:
-        python-version: '3.14'
     - uses: perpetus/KryptonUI/.github/actions/setup-ninja@main
     - name: Ensure pinned Windows SDK
       shell: pwsh
@@ -20,11 +14,6 @@ runs:
         if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Microsoft Corporation') { throw 'Windows SDK installer signature is invalid.' }
         $process = Start-Process -FilePath $setup -ArgumentList '/quiet', '/norestart', '/features', '+' -WindowStyle Hidden -Wait -PassThru
         if ($process.ExitCode -notin @(0, 3010)) { throw "Windows SDK installation failed: $($process.ExitCode)" }
-    - name: Install preparation dependencies
-      shell: pwsh
-      run: |
-        python -m pip install requests Pillow
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     - name: Copy source to a stable hosted path
       shell: pwsh
       env:

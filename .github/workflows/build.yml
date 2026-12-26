@@ -1,0 +1,70 @@
+name: Build Krypton for Windows to test
+run-name: Build for Windows (${{ inputs.processor }}, ${{ inputs.scope }})
+
+# This makes a package for testing, without an installer or a signature. The x64
+# one uses the interface from the latest release; there is none for ARM yet.
+#
+# A build takes many hours, so it runs in stages. Each stage saves its progress,
+# also after a failure. Start this workflow again to continue from there.
+on:
+  workflow_dispatch:
+    inputs:
+      processor:
+        description: Processor to build for
+        type: choice
+        options: [both, x64, arm64]
+        default: both
+      scope:
+        description: own-code stops after Krypton's own and patched files
+        type: choice
+        options: [browser, own-code]
+        default: browser
+      browser-ref:
+        description: Krypton source revision
+        type: string
+        default: main
+      fresh:
+        description: Ignore the progress of earlier runs
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: krypton-windows-test-build
+  cancel-in-progress: false
+
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.resolve.outputs.commit }}
+    steps:
+      - name: Use one source revision for the whole build
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ inputs.browser-ref }}
+        run: |
+          commit=$(gh api "repos/perpetus/Krypton/commits/$REF" --jq .sha)
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "Source: [$commit](https://github.com/perpetus/Krypton/commit/$commit)" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: source
+    strategy:
+      fail-fast: false
+      matrix:
+        processor: ${{ fromJSON(inputs.processor == 'both' && '["x64", "arm64"]' || format('["{0}"]', inputs.processor)) }}
+    name: ${{ matrix.processor }}
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/processor.yml
+    with:
+      browser-commit: ${{ needs.source.outputs.commit }}
+      processor: ${{ matrix.processor }}
+      scope: ${{ inputs.scope }}
+      fresh: ${{ inputs.fresh }}
