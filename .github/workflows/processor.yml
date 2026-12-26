@@ -1,7 +1,10 @@
 name: Build for one processor
 
-# One stage after another until the build is finished. A stage that runs out of
-# time hands over to the next one; a stage that fails ends the build.
+# The first stage makes the generated files. If much is left to compile, several
+# machines then compile a part each at the same time, and the second stage merges
+# the parts and links. A stage that runs out of time hands over to the next one;
+# a stage that fails ends the build. Whatever a part didn't finish, the second
+# stage does itself.
 on:
   workflow_call:
     inputs:
@@ -29,65 +32,93 @@ permissions:
 jobs:
   stage-1:
     uses: ./.github/workflows/stage.yml
+    with:
+      browser-commit: ${{ inputs.browser-commit }}
+      processor: ${{ inputs.processor }}
+      scope: ${{ inputs.scope }}
+      fresh: ${{ inputs.fresh }}
+      release-ui-commit: ${{ inputs.release-ui-commit }}
+      split: '5'
+  parts:
+    needs: stage-1
+    if: needs.stage-1.outputs.finished == 'false' && needs.stage-1.outputs.parts != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.stage-1.outputs.parts || '[]') }}
+    name: part ${{ matrix.part }}
+    uses: ./.github/workflows/stage.yml
+    with:
+      browser-commit: ${{ inputs.browser-commit }}
+      processor: ${{ inputs.processor }}
+      scope: ${{ inputs.scope }}
+      fresh: ${{ inputs.fresh }}
+      release-ui-commit: ${{ inputs.release-ui-commit }}
+      part: ${{ matrix.part }}
+  stage-2:
+    needs: [stage-1, parts]
+    if: ${{ !cancelled() && needs.stage-1.result == 'success' && needs.stage-1.outputs.finished == 'false' }}
+    uses: ./.github/workflows/stage.yml
+    with:
+      browser-commit: ${{ inputs.browser-commit }}
+      processor: ${{ inputs.processor }}
+      scope: ${{ inputs.scope }}
+      fresh: ${{ inputs.fresh }}
+      release-ui-commit: ${{ inputs.release-ui-commit }}
+      merge-parts: ${{ needs.stage-1.outputs.parts != '[]' }}
+  stage-3:
+    needs: stage-2
+    if: ${{ !cancelled() && needs.stage-2.result == 'success' && needs.stage-2.outputs.finished == 'false' }}
+    uses: ./.github/workflows/stage.yml
     with: &inputs
       browser-commit: ${{ inputs.browser-commit }}
       processor: ${{ inputs.processor }}
       scope: ${{ inputs.scope }}
       fresh: ${{ inputs.fresh }}
       release-ui-commit: ${{ inputs.release-ui-commit }}
-  stage-2:
-    needs: stage-1
-    if: needs.stage-1.outputs.finished == 'false'
-    uses: ./.github/workflows/stage.yml
-    with: *inputs
-  stage-3:
-    needs: stage-2
-    if: needs.stage-2.outputs.finished == 'false'
-    uses: ./.github/workflows/stage.yml
-    with: *inputs
   stage-4:
     needs: stage-3
-    if: needs.stage-3.outputs.finished == 'false'
+    if: ${{ !cancelled() && needs.stage-3.result == 'success' && needs.stage-3.outputs.finished == 'false' }}
     uses: ./.github/workflows/stage.yml
     with: *inputs
   stage-5:
     needs: stage-4
-    if: needs.stage-4.outputs.finished == 'false'
+    if: ${{ !cancelled() && needs.stage-4.result == 'success' && needs.stage-4.outputs.finished == 'false' }}
     uses: ./.github/workflows/stage.yml
     with: *inputs
   stage-6:
     needs: stage-5
-    if: needs.stage-5.outputs.finished == 'false'
+    if: ${{ !cancelled() && needs.stage-5.result == 'success' && needs.stage-5.outputs.finished == 'false' }}
     uses: ./.github/workflows/stage.yml
     with: *inputs
   stage-7:
     needs: stage-6
-    if: needs.stage-6.outputs.finished == 'false'
+    if: ${{ !cancelled() && needs.stage-6.result == 'success' && needs.stage-6.outputs.finished == 'false' }}
     uses: ./.github/workflows/stage.yml
     with: *inputs
   stage-8:
     needs: stage-7
-    if: needs.stage-7.outputs.finished == 'false'
+    if: ${{ !cancelled() && needs.stage-7.result == 'success' && needs.stage-7.outputs.finished == 'false' }}
     uses: ./.github/workflows/stage.yml
     with: *inputs
   stage-9:
     needs: stage-8
-    if: needs.stage-8.outputs.finished == 'false'
+    if: ${{ !cancelled() && needs.stage-8.result == 'success' && needs.stage-8.outputs.finished == 'false' }}
     uses: ./.github/workflows/stage.yml
     with: *inputs
   stage-10:
     needs: stage-9
-    if: needs.stage-9.outputs.finished == 'false'
+    if: ${{ !cancelled() && needs.stage-9.result == 'success' && needs.stage-9.outputs.finished == 'false' }}
     uses: ./.github/workflows/stage.yml
     with: *inputs
   stage-11:
     needs: stage-10
-    if: needs.stage-10.outputs.finished == 'false'
+    if: ${{ !cancelled() && needs.stage-10.result == 'success' && needs.stage-10.outputs.finished == 'false' }}
     uses: ./.github/workflows/stage.yml
     with: *inputs
   stage-12:
     needs: stage-11
-    if: needs.stage-11.outputs.finished == 'false'
+    if: ${{ !cancelled() && needs.stage-11.result == 'success' && needs.stage-11.outputs.finished == 'false' }}
     uses: ./.github/workflows/stage.yml
     with: *inputs
 
