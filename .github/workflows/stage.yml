@@ -35,7 +35,7 @@ jobs:
     outputs:
       finished: ${{ steps.build.outputs.finished }}
     env:
-      KRYPTON_SOURCE_ROOT: C:/krypton
+      KRYPTON_SOURCE_ROOT: D:/krypton
     steps:
       - name: Record the start and keep line endings
         id: start
@@ -74,7 +74,7 @@ jobs:
         id: build
         with:
           target: windows-${{ inputs.processor }}
-          root: C:/krypton
+          root: D:/krypton
           started: ${{ steps.start.outputs.seconds }}
           scope: ${{ inputs.scope }}
           fresh: ${{ inputs.fresh }}
@@ -88,13 +88,13 @@ jobs:
         env:
           RUNTIME: ${{ runner.temp }}/ui-runtime
           UI_COMMIT: ${{ inputs.release-ui-commit }}
-        run: python automation/tools/ci/release_payload.py collect --runtime $env:RUNTIME --ui-commit $env:UI_COMMIT --payload C:/krypton/build/ci/browser-payload
+        run: python automation/tools/ci/release_payload.py collect --runtime $env:RUNTIME --ui-commit $env:UI_COMMIT --payload D:/krypton/build/ci/browser-payload
       - name: Upload the files for the installer
         if: steps.payload.outcome == 'success'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: krypton-windows-x64-build
-          path: C:/krypton/build/ci/browser-payload/
+          path: D:/krypton/build/ci/browser-payload/
           compression-level: 0
           if-no-files-found: error
           overwrite: true
