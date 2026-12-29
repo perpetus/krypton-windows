@@ -1,8 +1,8 @@
 name: Build Krypton for Windows to test
 run-name: Build for Windows (${{ inputs.processor }}, ${{ inputs.scope }})
 
-# This makes a package for testing, without an installer or a signature. The x64
-# one uses the interface from the latest release; there is none for ARM yet.
+# This makes a package for testing, without an installer or a signature, with the
+# interface built from KryptonRS.
 #
 # A build takes many hours, so it runs in stages. Each stage saves its progress,
 # also after a failure. Start this workflow again to continue from there.
@@ -23,6 +23,14 @@ on:
         description: Krypton source revision
         type: string
         default: main
+      interface-ref:
+        description: KryptonRS source revision
+        type: string
+        default: main
+      browser-run:
+        description: Number of a run that already built this browser; builds only the interface
+        type: string
+        default: ''
       fresh:
         description: Ignore the progress of earlier runs
         type: boolean
@@ -40,17 +48,23 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      commit: ${{ steps.resolve.outputs.commit }}
+      browser: ${{ steps.resolve.outputs.browser }}
+      interface: ${{ steps.resolve.outputs.interface }}
     steps:
-      - name: Use one source revision for the whole build
+      - name: Use the same source revisions for the whole build
         id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
-          REF: ${{ inputs.browser-ref }}
+          BROWSER_REF: ${{ inputs.browser-ref }}
+          INTERFACE_REF: ${{ inputs.interface-ref }}
         run: |
-          commit=$(gh api "repos/perpetus/Krypton/commits/$REF" --jq .sha)
-          echo "commit=$commit" >> "$GITHUB_OUTPUT"
-          echo "Source: [$commit](https://github.com/perpetus/Krypton/commit/$commit)" >> "$GITHUB_STEP_SUMMARY"
+          resolve() {
+            commit=$(gh api "repos/perpetus/$2/commits/$3" --jq .sha)
+            echo "$1=$commit" >> "$GITHUB_OUTPUT"
+            echo "- $2: [$commit](https://github.com/perpetus/$2/commit/$commit)" >> "$GITHUB_STEP_SUMMARY"
+          }
+          resolve browser Krypton "$BROWSER_REF"
+          resolve interface KryptonRS "$INTERFACE_REF"
 
   build:
     needs: source
@@ -66,9 +80,11 @@ jobs:
     permissions:
       contents: read
       actions: write
-    uses: ./.github/workflows/processor.yml
+    uses: ./.github/workflows/test-package.yml
     with:
-      browser-commit: ${{ needs.source.outputs.commit }}
+      browser-commit: ${{ needs.source.outputs.browser }}
+      interface-commit: ${{ needs.source.outputs.interface }}
+      browser-run: ${{ inputs.browser-run }}
       processor: ${{ matrix.processor }}
       scope: ${{ inputs.scope }}
       fresh: ${{ inputs.fresh }}

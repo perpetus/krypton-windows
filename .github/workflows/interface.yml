@@ -1,0 +1,104 @@
+name: Build the interface for one processor
+
+# Builds KryptonRS and gathers the files it needs into one artifact, which a test
+# package then gets. Releases build theirs in build-steps.yml.
+on:
+  workflow_call:
+    inputs:
+      processor:
+        type: string
+        required: true
+      interface-commit:
+        description: KryptonRS revision
+        type: string
+        required: true
+      browser-commit:
+        description: Krypton revision whose C contract the interface must match
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  interface:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 120
+    env:
+      RUST_TARGET: ${{ inputs.processor == 'arm64' && 'aarch64-pc-windows-msvc' || 'x86_64-pc-windows-msvc' }}
+    steps:
+      - name: Keep line endings
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+          git config --global core.longpaths true
+      - uses: actions/checkout@v7.0.1
+        with:
+          path: automation
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: perpetus/KryptonRS
+          ref: ${{ inputs.interface-commit }}
+          submodules: recursive
+          path: interface
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: perpetus/Krypton
+          ref: ${{ inputs.browser-commit }}
+          sparse-checkout: |
+            chromium_src/chrome/browser/ui/krypton_ui/include
+            tools/krypton
+          path: browser
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: perpetus/KryptonUI
+          sparse-checkout: |
+            cmake
+            fonts
+          path: ui
+          persist-credentials: false
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Apply the GPUI patches
+        # Cargo reads the unpatched sources first and rewrites the lock file.
+        shell: pwsh
+        working-directory: interface
+        run: |
+          rustup target add $env:RUST_TARGET
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo xtask gpui apply
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git checkout -- Cargo.lock
+          exit $LASTEXITCODE
+      - name: Build the interface
+        shell: pwsh
+        working-directory: interface
+        run: cargo build --locked -p kr_embed --lib --release --features embed-shell --target $env:RUST_TARGET
+      - name: Gather its files
+        shell: pwsh
+        env:
+          PROCESSOR: ${{ inputs.processor }}
+        run: |
+          python -B automation/tools/ci/test_interface.py collect --processor $env:PROCESSOR `
+            --module "interface/target/$env:RUST_TARGET/release/ui.dll" --interface interface `
+            --browser browser --ui ui --output "$env:RUNNER_TEMP/interface"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: krypton-interface-windows-${{ inputs.processor }}
+          path: ${{ runner.temp }}/interface/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+      - name: Keep the symbols
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: krypton-interface-symbols-windows-${{ inputs.processor }}
+          path: interface/target/${{ env.RUST_TARGET }}/release/ui.pdb
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30

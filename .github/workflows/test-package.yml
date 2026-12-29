@@ -1,0 +1,96 @@
+name: Make a test package for one processor
+
+# The browser takes hours and the interface minutes, so both build at the same
+# time and the last job puts them together.
+on:
+  workflow_call:
+    inputs:
+      browser-commit:
+        type: string
+        required: true
+      interface-commit:
+        type: string
+        required: true
+      browser-run:
+        description: Run that already built this browser; empty builds it
+        type: string
+        default: ''
+      processor:
+        type: string
+        required: true
+      scope:
+        type: string
+        default: browser
+      fresh:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  browser:
+    if: inputs.browser-run == ''
+    uses: ./.github/workflows/processor.yml
+    with:
+      browser-commit: ${{ inputs.browser-commit }}
+      processor: ${{ inputs.processor }}
+      scope: ${{ inputs.scope }}
+      fresh: ${{ inputs.fresh }}
+  interface:
+    if: inputs.scope == 'browser'
+    uses: ./.github/workflows/interface.yml
+    with:
+      processor: ${{ inputs.processor }}
+      interface-commit: ${{ inputs.interface-commit }}
+      browser-commit: ${{ inputs.browser-commit }}
+  package:
+    needs: [browser, interface]
+    if: >-
+      ${{ !cancelled() && needs.interface.result == 'success' &&
+          (needs.browser.result == 'success' || inputs.browser-run != '') }}
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Download the browser
+        uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: krypton-*-windows-${{ inputs.processor }}-test.zip
+          merge-multiple: true
+          run-id: ${{ inputs.browser-run || github.run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/browser
+      - name: Download the interface
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: krypton-interface-windows-${{ inputs.processor }}
+          path: ${{ runner.temp }}/interface
+      - name: Put the interface into the package
+        id: package
+        shell: pwsh
+        env:
+          PROCESSOR: ${{ inputs.processor }}
+        run: |
+          $browser = @(Get-ChildItem -LiteralPath "$env:RUNNER_TEMP/browser" -Filter *.zip -File)
+          if ($browser.Count -ne 1) { throw "Expected one browser package, found $($browser.Count)." }
+          python -B tools/ci/test_interface.py add --processor $env:PROCESSOR `
+            --package $browser[0].FullName --interface "$env:RUNNER_TEMP/interface" `
+            --output "$env:RUNNER_TEMP/package"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "name=$($browser[0].Name)" >> $env:GITHUB_OUTPUT
+      - name: Upload the package
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: ${{ runner.temp }}/package/${{ steps.package.outputs.name }}
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
