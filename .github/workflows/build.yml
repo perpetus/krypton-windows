@@ -35,6 +35,10 @@ on:
         description: Ignore the progress of earlier runs
         type: boolean
         default: false
+      installer:
+        description: Build for a release, and also collect the files that its installer needs
+        type: boolean
+        default: false
       replace:
         description: Stop a build of the same processor that is still running
         type: boolean
@@ -88,3 +92,4 @@ jobs:
       processor: ${{ matrix.processor }}
       scope: ${{ inputs.scope }}
       fresh: ${{ inputs.fresh }}
+      installer: ${{ inputs.installer }}

@@ -17,6 +17,10 @@ on:
       fresh:
         type: boolean
         default: false
+      installer:
+        description: Also collect the files that an installer needs
+        type: boolean
+        default: false
       split:
         description: How many machines may compile parts after this stage
         type: string
@@ -97,7 +101,8 @@ jobs:
           part: ${{ inputs.part }}
           merge-parts: ${{ inputs.merge-parts }}
           interface-runtime: ${{ inputs.release-ui-commit != '' && format('{0}/ui-runtime', runner.temp) || '' }}
-          build-targets: ${{ inputs.release-ui-commit != '' && 'chrome chromedriver setup mini_installer zucchini KryptonPatch.exe KryptonDeltaGenerator.exe' || '' }}
+          release: ${{ inputs.release-ui-commit != '' || inputs.installer }}
+          build-targets: ${{ inputs.release-ui-commit != '' && 'chrome chromedriver setup mini_installer zucchini KryptonPatch.exe KryptonDeltaGenerator.exe' || inputs.installer && 'chrome setup mini_installer KryptonPatch.exe' || '' }}
           package: ${{ inputs.release-ui-commit == '' }}
       - name: Collect the files for the installer
         id: payload
@@ -107,11 +112,16 @@ jobs:
           RUNTIME: ${{ runner.temp }}/ui-runtime
           UI_COMMIT: ${{ inputs.release-ui-commit }}
         run: python automation/tools/ci/release_payload.py collect --runtime $env:RUNTIME --ui-commit $env:UI_COMMIT --payload D:/krypton/build/ci/browser-payload
+      - name: Collect the browser for the installer
+        id: browser
+        if: inputs.release-ui-commit == '' && inputs.installer && inputs.part == '' && steps.build.outputs.finished == 'true'
+        shell: pwsh
+        run: python automation/tools/ci/release_payload.py collect-browser --payload D:/krypton/build/ci/browser-payload
       - name: Upload the files for the installer
-        if: steps.payload.outcome == 'success'
+        if: steps.payload.outcome == 'success' || steps.browser.outcome == 'success'
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: krypton-windows-x64-build
+          name: krypton-windows-${{ inputs.processor }}-build
           path: D:/krypton/build/ci/browser-payload/
           compression-level: 0
           if-no-files-found: error

@@ -20,6 +20,10 @@ on:
       fresh:
         type: boolean
         default: false
+      installer:
+        description: Also collect the files that an installer needs
+        type: boolean
+        default: false
       release-ui-commit:
         description: Build for a release, with the interface of this KryptonUI revision
         type: string
@@ -37,6 +41,7 @@ jobs:
       processor: ${{ inputs.processor }}
       scope: ${{ inputs.scope }}
       fresh: ${{ inputs.fresh }}
+      installer: ${{ inputs.installer }}
       release-ui-commit: ${{ inputs.release-ui-commit }}
       split: '5'
   parts:
@@ -53,6 +58,7 @@ jobs:
       processor: ${{ inputs.processor }}
       scope: ${{ inputs.scope }}
       fresh: ${{ inputs.fresh }}
+      installer: ${{ inputs.installer }}
       release-ui-commit: ${{ inputs.release-ui-commit }}
       part: ${{ matrix.part }}
   stage-2:
@@ -64,6 +70,7 @@ jobs:
       processor: ${{ inputs.processor }}
       scope: ${{ inputs.scope }}
       fresh: ${{ inputs.fresh }}
+      installer: ${{ inputs.installer }}
       release-ui-commit: ${{ inputs.release-ui-commit }}
       merge-parts: ${{ needs.stage-1.outputs.parts != '[]' }}
   stage-3:
@@ -75,6 +82,7 @@ jobs:
       processor: ${{ inputs.processor }}
       scope: ${{ inputs.scope }}
       fresh: ${{ inputs.fresh }}
+      installer: ${{ inputs.installer }}
       release-ui-commit: ${{ inputs.release-ui-commit }}
   stage-4:
     needs: stage-3

@@ -24,6 +24,9 @@ on:
       fresh:
         type: boolean
         default: false
+      installer:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -38,6 +41,7 @@ jobs:
       processor: ${{ inputs.processor }}
       scope: ${{ inputs.scope }}
       fresh: ${{ inputs.fresh }}
+      installer: ${{ inputs.installer }}
   interface:
     if: inputs.scope == 'browser'
     uses: ./.github/workflows/interface.yml
