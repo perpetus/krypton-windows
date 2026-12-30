@@ -4,234 +4,24 @@
 
 import argparse
 import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
-import zipfile
 
-ROOT = Path(__file__).resolve().parents[1]
-REPOSITORY = 'perpetus/krypton-windows'
-METADATA = 'KryptonUpdate-win-x64.json'
+from release_common import (REPOSITORY, ROOT, capture, load_module, read_json, require, run_logged,
+                            save_json, version)
+from updater_graphs import build_installer_targets, ninja_preflight
+from upload_set import asset_names, digest, protocol, stage, stamp, verify_upload_set
+
 REPOS = ('Krypton', 'KryptonUI', 'KryptonUpdater', 'krypton-windows', 'KryptonRS')
 ABI_PATH = 'chrome/browser/ui/krypton_ui/include/krypton_ui/abi.h'
 NOTICE_FILES = ('LICENSE', 'README.chromium', 'ThirdPartyNotices.txt', 'Privacy.md',
                 'notices/*/LICENSE', 'notices/*/README.chromium')
 ENGINE_NOTICES = ('krypton_bergamot', 'krypton_moonshine', 'krypton_onnxruntime')
-
-
-def load_module(name, path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    sys.path.insert(0, str(path.parent))
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        sys.path.pop(0)
-    return module
-
-
-stage = load_module('stage_release', ROOT / 'tools/stage-release.py')
-stamp = load_module('prepare_ui_release', ROOT / 'tools/prepare-ui-release.py')
-protocol = load_module('update_protocol', ROOT / 'tools/update-protocol.py')
-digest = stage.digest
-
-
-def read_json(path):
-    return json.loads(path.read_text(encoding='utf-8-sig'))
-
-
-def save_json(path, data):
-    path.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
-
-
-def require(condition, message):
-    if not condition:
-        raise ValueError(message)
-
-
-def capture(*args):
-    return subprocess.check_output([str(arg) for arg in args], encoding='utf-8').strip()
-
-
-def run_logged(logs, name, *args, cwd=None):
-    path = logs / f'{name}.log'
-    print(f'{name}: {path}', flush=True)
-    with path.open('wb') as log:
-        subprocess.run([str(arg) for arg in args], cwd=cwd, stdout=log,
-                       stderr=subprocess.STDOUT, check=True)
-    return path
-
-
-def version(text):
-    parts = text.split('.')
-    require(len(parts) == 4 and all(re.fullmatch(r'0|[1-9][0-9]{0,4}', p)
-                                   and int(p) <= 65535 for p in parts),
-            'Expected a canonical four-part version')
-    return tuple(map(int, parts))
-
-
-def asset_names(update, metadata, updates):
-    release = update['version']
-    names = [*metadata, 'SHA256SUMS', 'SHA256SUMS.sig',
-             f'KryptonSource-{release}.zip', f'KryptonSource-{release}.zip.sig',
-             *(item['name'] for item in updates)]
-    for kind in ('offline', 'web'):
-        name = f'KryptonSetup-{release}-{kind}-x64.exe'
-        names.extend((name, name + '.sha256', name + '.sig'))
-    require(all(Path(name).name == name and not Path(name).drive and name not in ('.', '..')
-                for name in names) and len(set(names)) == len(names), 'Unsafe or duplicate release filenames')
-    return set(names)
-
-
-def verify_payload_setup(archive, release):
-    with tempfile.TemporaryDirectory(prefix='krypton-setup-version-') as folder:
-        subprocess.run(['7z', 'e', str(archive), 'setup.exe', f'-o{folder}', '-y'],
-                       check=True, stdout=subprocess.DEVNULL)
-        setup = Path(folder) / 'setup.exe'
-        require(stamp.file_versions(setup)[0] == release,
-                f'Packaged setup.exe must carry file version {release}')
-
-
-def verify_upload_set(directory):
-    update, metadata, updates = protocol.read_update_set(directory, stage.verify)
-    release = update['version']
-    expected = asset_names(update, metadata, updates)
-    plan = read_json(directory / 'release-assets.json')
-    upload = (directory / 'UPLOAD-ASSETS.txt').read_text(encoding='utf-8-sig').splitlines()
-    require(len(upload) == len(expected) and set(upload) == expected and upload == plan['assets'],
-            'Release plan and upload list must match the complete signed asset set')
-    require((plan['tag'], plan['version'], plan['repository'], plan['prerelease']) ==
-            (update['tag'], release, REPOSITORY, False), 'Release plan does not describe the signed stable update')
-    sums = directory / 'SHA256SUMS'
-    stage.verify(sums)
-    checksums = {}
-    for line in sums.read_text(encoding='ascii').splitlines():
-        hash_value, name = line.split('  ', 1)
-        require(name not in checksums and re.fullmatch('[0-9a-f]{64}', hash_value),
-                'Invalid or duplicate checksum entry')
-        checksums[name] = hash_value
-    require(set(checksums) == expected - {'SHA256SUMS', 'SHA256SUMS.sig'},
-            'Signed checksums must cover every other upload')
-    for name, hash_value in checksums.items():
-        require(digest(directory / name) == hash_value, f'Checksum mismatch: {name}')
-    for item in updates:
-        require(checksums[item['name']] == item['sha256']
-                and (directory / item['name']).stat().st_size == item['size'],
-                f"Update differs from its signed metadata: {item['name']}")
-    for item in updates:
-        if item['name'].endswith('.7z'):
-            verify_payload_setup(directory / item['name'], release)
-    for kind in ('offline', 'web'):
-        name = f'KryptonSetup-{release}-{kind}-x64.exe'
-        stage.verify(directory / name)
-        require((directory / (name + '.sha256')).read_text(encoding='ascii').split() ==
-                [checksums[name], name], f'Bad installer checksum sidecar: {name}')
-        require(stamp.file_versions(directory / name)[0] == release, f'Wrong installer version: {name}')
-
-    source = directory / f'KryptonSource-{release}.zip'
-    stage.verify(source)
-    with zipfile.ZipFile(source) as archive:
-        manifest = json.loads(archive.read('SOURCE_MANIFEST.json'))
-        require(manifest['version'] == release and
-                manifest['release_inputs']['update_sha256'] == update['full']['sha256'],
-                'Source snapshot does not correspond to the update')
-        files = manifest['files']
-        names = {item['path'] for item in files}
-        entries = archive.namelist()
-        stage.check_source_archive_paths(entries)
-        require(len(names) == len(files) and len(entries) == len(set(entries))
-                and set(entries) == names | {'SOURCE_MANIFEST.json', 'SOURCE_BUILD.md'},
-                'Source archive differs from its inventory')
-        for item in files:
-            path = item['path']
-            data = archive.read(path)
-            require(len(data) == item['size'] and hashlib.sha256(data).hexdigest() == item['sha256'],
-                    f'Source inventory mismatch: {path}')
-            stage.check_public_content(path, data)
-        for name in ('SOURCE_MANIFEST.json', 'SOURCE_BUILD.md'):
-            stage.check_public_content(name, archive.read(name))
-    notes = directory / 'RELEASE_NOTES.md'
-    if notes.is_file():
-        stage.check_public_content('release notes', notes.read_bytes())
-    print(f'Verified {len(expected)} upload files for {release}; GitHub adds two source archives.')
-    return update
-
-
-def verify_public_revisions(directory, update, windows_head):
-    source = directory / f"KryptonSource-{update['version']}.zip"
-    with zipfile.ZipFile(source) as archive:
-        manifest = json.loads(archive.read('SOURCE_MANIFEST.json'))
-    revisions = manifest['release_inputs'].get('public_source_commits')
-    if revisions is None:
-        revisions = {item['directory']: item['commit'] for item in manifest['repositories']}
-    for repository in ('Krypton', 'KryptonUI', 'KryptonUpdater', 'KryptonWindows', 'KryptonRS'):
-        sha = revisions[repository]
-        require(re.fullmatch(r'[0-9a-f]{40}', sha), f'Invalid source pin for {repository}')
-        if repository == 'KryptonWindows':
-            require(sha == windows_head, 'The source archive Windows revision differs from the tag target')
-        else:
-            result = json.loads(capture('gh', 'api', f'repos/perpetus/{repository}/compare/{sha}...main'))
-            require(result['status'] in ('ahead', 'identical'),
-                    f'{repository} source revision is outside the reviewed public main history')
-
-
-def ninja_preflight(graph, *, fresh=False):
-    cache = dict(line.split('=', 1) for line in (graph / 'CMakeCache.txt').read_text(
-        encoding='utf-8').splitlines() if re.match(r'^[A-Za-z_][^=:]*:[A-Z]+=', line))
-    ninja = Path(cache.get('CMAKE_MAKE_PROGRAM:FILEPATH') or
-                 cache['CMAKE_MAKE_PROGRAM:UNINITIALIZED']).resolve(strict=True)
-    cmake = Path(cache['CMAKE_COMMAND:INTERNAL']).resolve(strict=True)
-    require(capture(ninja, '--version') == '1.13.2', 'Expected native Ninja 1.13.2')
-    if fresh:
-        require(not any((graph / name).exists() for name in ('.ninja_log', '.ninja_deps')),
-                f'Unexpected Ninja tracking in newly configured graph {graph}')
-    else:
-        with (graph / '.ninja_log').open('rb') as log:
-            require(log.readline().strip() == b'# ninja log v7', f'Incompatible Ninja tracking in {graph}')
-        require((graph / '.ninja_deps').is_file(), f'Missing Ninja dependencies in {graph}')
-    require((graph / 'build-Release.ninja').is_file(), f'Missing Release graph in {graph}')
-    require(cache.get('KR_BUILD_TESTS:BOOL') == cache.get('KR_ALLOW_UNSIGNED:BOOL') == 'OFF',
-            f'Expected tests and unsigned packaging disabled in {graph}')
-    return ninja, cmake
-
-
-def build_installer_targets(updater, graph, release, logs, label, targets, patcher,
-                            package=None, *, initialize=False):
-    fresh = not graph.exists()
-    if fresh:
-        require(initialize, f'Missing updater Release graph: {graph}')
-        ninja = Path(shutil.which('ninja') or '').resolve(strict=True)
-        cmake = Path(shutil.which('cmake') or '').resolve(strict=True)
-        require(capture(ninja, '--version') == '1.13.2', 'Expected native Ninja 1.13.2')
-    else:
-        ninja, cmake = ninja_preflight(graph)
-        shutil.copy2(graph / 'CMakeCache.txt', logs / f'{label}-cache-before.txt')
-    settings = [f'-DKR_PRODUCT_VERSION={release}', f'-DKR_ZUCCHINI_EXECUTABLE:FILEPATH={patcher}',
-                f'-DKR_REQUIRE_OFFLINE:BOOL={"ON" if package else "OFF"}']
-    for option, field in (('PAYLOAD', 'archive'), ('MANIFEST', 'manifest'),
-                          ('SIGNATURE', 'manifest_signature')):
-        settings.append(f'-DKR_OFFLINE_{option}:FILEPATH={package[field] if package else ""}')
-    preset = ()
-    if fresh:
-        preset = ('--preset', 'windows-offline' if package else 'windows')
-        settings.extend((f'-DCMAKE_MAKE_PROGRAM:FILEPATH={ninja.as_posix()}',
-                         '-DKR_BUILD_TESTS:BOOL=OFF', '-DKR_ALLOW_UNSIGNED:BOOL=OFF'))
-    run_logged(logs, f'{label}-configure', cmake, *preset, '-S', updater, '-B', graph, *settings)
-    require(ninja_preflight(graph, fresh=fresh)[0] == ninja, 'Ninja changed during configuration')
-    command = (ninja, '-C', graph, '-f', 'build-Release.ninja')
-    run_logged(logs, f'{label}-plan', *command, '-n', *targets)
-    require(ninja_preflight(graph, fresh=fresh)[0] == ninja, 'Ninja changed after the plan')
-    log = run_logged(logs, f'{label}-build', *command, *targets)
-    require(ninja_preflight(graph)[0] == ninja, 'Ninja changed during the Release build')
-    require(not re.search(r'\bwarning(?:\s+[A-Z]+\d+)?:', log.read_text(errors='replace'), re.I),
-            f'Review the diagnostics in {log} before packaging')
 
 
 def published_base(directory, work, package_browser, logs, target_version):
@@ -243,11 +33,11 @@ def published_base(directory, work, package_browser, logs, target_version):
     full = f'KryptonUpdate-{release}-win-x64.7z'
     published = {item['name'] for item in remote['assets']}
     content_published = protocol.CONTENT_METADATA in published
-    metadata_name = protocol.CONTENT_METADATA if content_published else METADATA
+    metadata_name = protocol.CONTENT_METADATA if content_published else protocol.LEGACY_METADATA
     names = [metadata_name, metadata_name + '.sig', full]
     prior_bridge = None
     if content_published:
-        names += [METADATA, METADATA + '.sig']
+        names += [protocol.LEGACY_METADATA, protocol.LEGACY_METADATA + '.sig']
 
     if directory is None:
         directory = work / 'download'
@@ -278,7 +68,7 @@ def published_base(directory, work, package_browser, logs, target_version):
                        'archive_sha256': info['full']['sha256'], 'manifest': str(manifest),
                        'manifest_signature': str(manifest) + '.sig'})
     if content_published:
-        prior_bridge = directory / METADATA
+        prior_bridge = directory / protocol.LEGACY_METADATA
         stage.verify(prior_bridge)
         bridge = read_json(prior_bridge)
         require((bridge['schema'], bridge['version'], bridge['tag']) ==
@@ -551,7 +341,7 @@ def prepare(args):
     require(len(signed['deltas']) == (0 if args.without_delta or bridge_build else 1),
             'Unexpected number of public v2 deltas.')
     if bridge_build:
-        bridge_metadata = read_json(dist / 'github' / METADATA)
+        bridge_metadata = read_json(dist / 'github' / protocol.LEGACY_METADATA)
         require(len(bridge_metadata['deltas']) == (0 if args.without_delta else 1),
                 'Expected the verified legacy bridge delta.')
         if not args.without_delta:

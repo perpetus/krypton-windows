@@ -2,7 +2,6 @@
 
 import argparse
 import hashlib
-import importlib.util
 import json
 from pathlib import Path
 import re
@@ -10,6 +9,8 @@ import subprocess
 import tempfile
 import time
 import urllib.request
+
+import upload_set as verifier
 
 ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY = 'perpetus/krypton-windows'
@@ -35,13 +36,13 @@ def sha256(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def verify_update_base(current, update, verifier, directory):
+def verify_update_base(current, update, directory):
     available = {asset['name'] for asset in current['assets']}
     primary = (verifier.protocol.CONTENT_METADATA if verifier.protocol.CONTENT_METADATA in available
-               else verifier.METADATA)
+               else verifier.protocol.LEGACY_METADATA)
     names = [primary, primary + '.sig']
-    if primary != verifier.METADATA:
-        names.extend((verifier.METADATA, verifier.METADATA + '.sig'))
+    if primary != verifier.protocol.LEGACY_METADATA:
+        names.extend((verifier.protocol.LEGACY_METADATA, verifier.protocol.LEGACY_METADATA + '.sig'))
     with tempfile.TemporaryDirectory(prefix='krypton-published-metadata-') as temporary:
         patterns = [arg for name in names for arg in ('--pattern', name)]
         run('gh', 'release', 'download', current['tag_name'], '--repo', REPOSITORY,
@@ -56,8 +57,8 @@ def verify_update_base(current, update, verifier, directory):
         verifier.stage.verify(metadata)
         base = verifier.read_json(metadata)
         previous_bridge = None
-        if primary != verifier.METADATA:
-            pointer = Path(temporary) / verifier.METADATA
+        if primary != verifier.protocol.LEGACY_METADATA:
+            pointer = Path(temporary) / verifier.protocol.LEGACY_METADATA
             verifier.stage.verify(pointer)
             previous_bridge = verifier.read_json(pointer)
     if (base['tag'] != current['tag_name'] or base['repository'] != REPOSITORY
@@ -65,7 +66,7 @@ def verify_update_base(current, update, verifier, directory):
         raise ValueError('The signed update sequence did not advance from the published stable release')
     verifier.protocol.check_delta_base(base, update)
     if update['schema'] == 2:
-        bridge = verifier.read_json(directory / verifier.METADATA)
+        bridge = verifier.read_json(directory / verifier.protocol.LEGACY_METADATA)
         if bridge['sequence'] <= base['sequence']:
             raise ValueError('The bridge pointer did not advance the public release sequence')
         if previous_bridge is None:
@@ -98,9 +99,6 @@ def main():
     head = run('git', '-C', checkout, 'rev-parse', 'HEAD', capture=True).strip()
     if api(f'repos/{REPOSITORY}/commits/main')['sha'] != head:
         raise ValueError('The release target must match the reviewed public main commit')
-    spec = importlib.util.spec_from_file_location('release_assets', ROOT / 'tools/prepare-release-assets.py')
-    verifier = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(verifier)
     update = verifier.verify_upload_set(directory)
     if args.assets_dir:
         verifier.verify_public_revisions(directory, update, head)
@@ -123,7 +121,7 @@ def main():
     current = api(f'{prefix}/releases/latest')
     if tuple(map(int, current['tag_name'].removeprefix('v').split('.'))) >= tuple(map(int, args.version.split('.'))):
         raise ValueError('The release version must be newer than the current stable release')
-    verify_update_base(current, update, verifier, directory)
+    verify_update_base(current, update, directory)
     if args.draft_id:
         release = api(f'{prefix}/releases/{args.draft_id}')
     else:
@@ -196,8 +194,8 @@ def main():
     check.mkdir(exist_ok=True)
     primary = verifier.protocol.inputs(directory)
     metadata_names = [primary]
-    if primary != verifier.METADATA:
-        metadata_names.append(verifier.METADATA)
+    if primary != verifier.protocol.LEGACY_METADATA:
+        metadata_names.append(verifier.protocol.LEGACY_METADATA)
     for name in (asset for filename in metadata_names for asset in (filename, filename + '.sig')):
         request = urllib.request.Request(
             f'https://github.com/{REPOSITORY}/releases/latest/download/{name}',
