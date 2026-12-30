@@ -46,7 +46,7 @@ and blocks ads before they load.
      **`-arm64.exe`** instead.
 3. Close any open Krypton windows, run setup and follow the steps.
 
-**Krypton 0.23.4.2** uses engine version 159.0.8154.112. Both
+**Krypton 0.23.4.3** uses engine version 159.0.8154.112. Both
 installers include the native interface and the Microsoft runtimes Krypton
 needs. The `.7z`, `.delta` and `.json` files are for the automatic updater, so
 you don't need to download them.
@@ -90,7 +90,7 @@ Each installer has a `.sha256` checksum and a `.sig` signature. To check the
 checksum in PowerShell:
 
 ```powershell
-Get-FileHash .\KryptonSetup-0.23.4.2-offline-x64.exe -Algorithm SHA256
+Get-FileHash .\KryptonSetup-0.23.4.3-offline-x64.exe -Algorithm SHA256
 ```
 
 Compare the result with the `.sha256` file. Signatures use Krypton's release

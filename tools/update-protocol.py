@@ -33,7 +33,7 @@ def inputs(directory, processor='x64'):
     return name if processor != 'x64' or (directory / name).is_file() else LEGACY_METADATA
 
 
-def identity(update, schema):
+def identity(update, schema, *, check_freshness=True):
     release = update['version']
     parts = release.split('.')
     if (len(parts) != 4 or any(not re.fullmatch(r'0|[1-9][0-9]{0,4}', part)
@@ -42,7 +42,8 @@ def identity(update, schema):
             (schema, REPOSITORY, 'v' + release, 'stable')):
         raise ValueError('Invalid signed update identity')
     now = int(time.time())
-    if (not 0 < update['issued'] <= now < update['expires'] or
+    if (not 0 < update['issued'] < update['expires'] or
+            (check_freshness and not update['issued'] <= now < update['expires']) or
             not 0 < update['expires'] - update['issued'] <= 90 * 86400 or
             not 0 < update['sequence'] < 2**63):
         raise ValueError('Invalid signed update validity window or sequence')

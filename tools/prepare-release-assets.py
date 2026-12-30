@@ -16,6 +16,7 @@ from release_common import (REPOSITORY, ROOT, capture, load_module, read_json, r
                             save_json, version)
 from updater_graphs import build_installer_targets, ninja_preflight
 from upload_set import asset_names, digest, protocol, stage, stamp, verify_upload_set
+from channel_heads import head_name
 
 REPOS = ('Krypton', 'KryptonUI', 'KryptonUpdater', 'krypton-windows', 'KryptonRS')
 ABI_PATH = 'chrome/browser/ui/krypton_ui/include/krypton_ui/abi.h'
@@ -333,12 +334,13 @@ def prepare(args):
     bases = ('--base-package-json', base_record)
     delta_mode = ('--without-delta',) if args.without_delta else ()
     validation = ('--validation-dir', work / 'validation-only') if bridge_build else ()
+    addresses = ('--download-addresses', args.download_addresses) if args.download_addresses else ()
     sequence = max(time.time_ns() // 1_000_000, info['sequence'] + 2)
     run_logged(logs, 'prepare-signed-update', sys.executable, '-B', tools / 'prepare-content-release.py',
                '--package-json', package_json, '--output-dir', dist / 'github',
                '--sequence', sequence, '--zucchini', patcher,
                '--delta-generator', browser / 'KryptonDeltaGenerator.exe',
-               *bases, *bridge, *delta_mode, *validation, *key)
+               *bases, *bridge, *delta_mode, *validation, *addresses, *key)
     signed, _, _ = protocol.read_update_set(dist / 'github', stage.verify)
     require(len(signed['deltas']) == (0 if args.without_delta or bridge_build else 1),
             'Unexpected number of public v2 deltas.')
@@ -353,6 +355,10 @@ def prepare(args):
     stage_args = ('--browser-stage-record', stage_record) if stage_record else ()
     if args.arm_output:
         stage_args += ('--arm-output', args.arm_output)
+    if args.updates_tool:
+        stage_args += ('--updates-tool', args.updates_tool)
+    if args.urgency:
+        stage_args += ('--urgency', args.urgency)
     run_logged(logs, 'assemble-complete-upload-set', sys.executable, '-B', ROOT / 'tools/stage-release.py',
                '--browser-root', repos[0], '--ui-root', repos[1], '--updater-source', repos[2],
                '--rs-root', repos[4],
@@ -362,7 +368,10 @@ def prepare(args):
     require(snapshot_inputs(browser, host) == before, 'The development browser or tracking changed during packaging')
     require(check_runtime(browser, host, repos[1], ui_dir) == runtime,
             'The language runtime changed during packaging')
-    verify_upload_set(upload)
+    verified = verify_upload_set(upload)
+    if args.updates_tool:
+        run_logged(logs, 'plan-update-origin', args.updates_tool, 'plan',
+                   upload, upload, output / 'update-origin', *verified)
     print(f'Upload list: {upload / "UPLOAD-ASSETS.txt"}', flush=True)
 
 
@@ -386,6 +395,8 @@ def main():
                         help='Runtime directory with both Release interface modules')
     parser.add_argument('--base-dir', type=Path, help='Cached files from the latest public stable release')
     parser.add_argument('--key-path', type=Path, help='Path to the existing DPAPI signing key')
+    parser.add_argument('--updates-tool', type=Path, help='Local krypton-updates executable that prepares the signed channel heads')
+    parser.add_argument('--download-addresses', type=Path, help='HTTPS asset URL arrays for the x64 release')
     parser.add_argument('--initialize-updater-graphs', action='store_true',
                         help='Allow initial configuration of missing updater Release graphs')
     parser.add_argument('--without-delta', action='store_true', help='Prepare an explicitly approved full-only release')
@@ -395,14 +406,26 @@ def main():
                         help='Check an existing signed upload set without building')
     parser.add_argument('--plan-only', action='store_true',
                         help='List assets from a signed local base without building or writing files')
+    parser.add_argument('--urgency', choices=('security',), help='Mark the signed heads as a security update')
     args = parser.parse_args()
+    if args.urgency and not args.updates_tool:
+        parser.error('--urgency requires --updates-tool')
     if args.plan_only:
         if args.verify_only or not args.version or not args.base_dir:
             parser.error('--plan-only requires --version and --base-dir')
         record, metadata, assets = protocol.plan_updates(
             args.base_dir.resolve(strict=True), args.version, args.without_delta,
             stage.verify, digest, version)
-        record['assets'] = sorted(asset_names(args.version, {'x64': (metadata, assets)}))
+        sets = {'x64': (metadata, assets)}
+        if args.arm_output:
+            arm = args.arm_output.resolve(strict=True) / 'dist/github'
+            signed, arm_metadata, arm_assets = protocol.read_update_set(arm, stage.verify, 'arm64')
+            require(signed['version'] == args.version, 'ARM64 assets are for another version')
+            sets['arm64'] = (arm_metadata, arm_assets)
+        names = asset_names(args.version, sets)
+        if args.updates_tool:
+            names.update(head_name(processor) for processor in sets)
+        record['assets'] = sorted(names)
         record['upload_count'] = len(record['assets'])
         print(json.dumps(record, indent=2))
     elif args.verify_only:
@@ -410,10 +433,12 @@ def main():
     else:
         if not args.output or not args.notes:
             parser.error('Packaging requires --output and --notes')
+        if not args.updates_tool:
+            parser.error('Packaging requires --updates-tool. Installed browsers find updates through the signed heads')
         if args.browser is None:
             args.browser = args.host_root / 'build/src/out/Default'
         for name in ('host_root', 'updater_root', 'browser', 'ui_dir', 'public_root', 'rs_root', 'arm_output', 'notes',
-                     'base_dir', 'key_path'):
+                     'base_dir', 'key_path', 'updates_tool', 'download_addresses'):
             path = getattr(args, name)
             if path is not None:
                 setattr(args, name, path.resolve(strict=True))

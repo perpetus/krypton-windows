@@ -11,6 +11,7 @@ import tempfile
 import zipfile
 
 from release_common import REPOSITORY, ROOT, capture, load_module, read_json, require
+from channel_heads import head_name, verify_head
 
 stage = load_module('stage_release', ROOT / 'tools/stage-release.py')
 stamp = load_module('prepare_ui_release', ROOT / 'tools/prepare-ui-release.py')
@@ -62,6 +63,11 @@ def verify_upload_set(directory):
     updates = [item for _, _, assets in sets.values() for item in assets]
     expected = asset_names(release, {name: files for name, (_, *files) in sets.items()})
     plan = read_json(directory / 'release-assets.json')
+    heads = {processor for processor in signed if head_name(processor) in plan['assets']}
+    require(not heads or heads == signed.keys(), 'Signed heads must cover every processor')
+    for processor in heads:
+        verify_head(directory, processor, stage.verify)
+        expected.add(head_name(processor))
     upload = (directory / 'UPLOAD-ASSETS.txt').read_text(encoding='utf-8-sig').splitlines()
     require(len(upload) == len(expected) and set(upload) == expected and upload == plan['assets'],
             'Release plan and upload list must match the complete signed asset set')

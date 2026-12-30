@@ -89,6 +89,8 @@ def main():
     parser.add_argument('--assets-dir', type=Path, help='Verified local upload directory')
     parser.add_argument('--public-root', type=Path, help='Reviewed public krypton-windows checkout')
     parser.add_argument('--draft-id', type=int, help='Resume this previously verified draft in place')
+    parser.add_argument('--prepare-draft', action='store_true',
+                        help='Upload packages and manifests to a private draft before the heads')
     args = parser.parse_args()
     if not re.fullmatch(r'(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){3}', args.version):
         parser.error('Expected a four-part release version')
@@ -107,6 +109,9 @@ def main():
     if api(f'repos/{REPOSITORY}/commits/main')['sha'] != head:
         raise ValueError('The release target must match the reviewed public main commit')
     updates = verifier.verify_upload_set(directory)
+    heads = {verifier.head_name(processor) for processor in updates} & set(record['assets'])
+    if len(heads) != len(updates):
+        raise ValueError('Installed browsers look for a signed head. The upload set needs one for every processor')
     if args.assets_dir:
         verifier.verify_public_revisions(directory, args.version, head)
         notes = directory / 'RELEASE_NOTES.md'
@@ -164,17 +169,25 @@ def main():
     for asset in release['assets']:
         verify_remote(asset)
     uploaded = {item['name'] for item in release['assets']}
-    missing = [path for path in assets if path.name not in uploaded]
-    if missing:
-        run('gh', 'release', 'upload', tag, '--repo', REPOSITORY, *missing)
+    expected = set(local) - heads if args.prepare_draft else set(local)
+    manifests = {verifier.protocol.LEGACY_METADATA,
+                 *(verifier.protocol.inputs(directory, processor) for processor in updates)}
+    manifests |= {name + '.sig' for name in manifests}
+    for group in (expected - manifests - heads, expected & manifests, expected & heads):
+        missing = [path for path in assets if path.name in group and path.name not in uploaded]
+        if missing:
+            run('gh', 'release', 'upload', tag, '--repo', REPOSITORY, *missing)
     release = api(release_path)
     verify_draft(release)
-    if ({item['name'] for item in release['assets']} != set(local)
-            or len(release['assets']) != len(local)):
-        raise ValueError('Remote draft differs from the complete upload set')
+    if ({item['name'] for item in release['assets']} != expected
+            or len(release['assets']) != len(expected)):
+        raise ValueError('The draft does not match the expected upload set')
     for asset in release['assets']:
         verify_remote(asset)
-    print(f'Verified size and SHA-256 for all {len(local)} uploaded assets.', flush=True)
+    print(f'Verified size and SHA-256 for all {len(expected)} uploaded assets.', flush=True)
+    if args.prepare_draft:
+        print('Private draft prepared. Stage the primary manifest before resuming this draft.', flush=True)
+        return
     latest = api(f'{prefix}/releases/latest')
     if latest['id'] != current['id']:
         raise ValueError('The latest stable release changed during this upload')
@@ -202,7 +215,8 @@ def main():
     check.mkdir(exist_ok=True)
     metadata_names = {verifier.protocol.LEGACY_METADATA,
                       *(verifier.protocol.inputs(directory, processor) for processor in updates)}
-    for name in (asset for filename in sorted(metadata_names) for asset in (filename, filename + '.sig')):
+    public_metadata = {asset for filename in metadata_names for asset in (filename, filename + '.sig')}
+    for name in sorted(public_metadata | heads):
         request = urllib.request.Request(
             f'https://github.com/{REPOSITORY}/releases/latest/download/{name}',
             headers={'User-Agent': 'KryptonReleaseVerification/1.0'})

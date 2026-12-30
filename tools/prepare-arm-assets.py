@@ -68,6 +68,10 @@ def main():
     parser.add_argument('--vcpkg-toolchain', type=Path, help='For a graph that does not exist yet')
     parser.add_argument('--vcpkg-installed', type=Path, help='ARM libraries for a new graph')
     parser.add_argument('--key-path', type=Path, help='Path to the existing DPAPI signing key')
+    prior = parser.add_mutually_exclusive_group(required=True)
+    prior.add_argument('--previous-arm-manifest', type=Path, help='Cached signed schema 2 manifest from the latest ARM64 release')
+    prior.add_argument('--first-arm-release', action='store_true', help='Use only for the first ARM64 stable release')
+    parser.add_argument('--download-addresses', type=Path, help='HTTPS asset URL arrays for the ARM64 release')
     args = parser.parse_args()
     require(os.name == 'nt' and os.environ.get('VSCMD_ARG_TGT_ARCH', '').lower() == PROCESSOR,
             'Open a developer shell for ARM on x64 before building packages')
@@ -89,6 +93,16 @@ def main():
     version(release)
     require(stamp.file_versions(browser / 'krypton.exe')[0] == release ==
             (host / 'version.txt').read_text().strip(), 'Browser source and build versions differ')
+
+    sequence = time.time_ns() // 1_000_000
+    if args.previous_arm_manifest:
+        previous = args.previous_arm_manifest.resolve(strict=True)
+        stage.verify(previous)
+        base = read_json(previous)
+        protocol.identity(base, 2, check_freshness=False)
+        require(base.get('processor') == PROCESSOR and version(base['version']) < version(release),
+                'The previous ARM64 manifest must be from an earlier stable release')
+        sequence = max(sequence, base['sequence'] + 1)
 
     graphs = updater / 'out/build'
     new_graph = {'initialize': bool(args.vcpkg_installed)}
@@ -145,10 +159,11 @@ def main():
                    *mode, '--installer', destination)
 
     # No earlier ARM version exists to update from, so this set has no delta yet.
+    addresses = ('--download-addresses', args.download_addresses) if args.download_addresses else ()
     run_logged(logs, 'prepare-signed-update', sys.executable, '-B', tools / 'prepare-content-release.py',
                '--processor', PROCESSOR, '--package-json', package_json,
-               '--output-dir', dist / 'github', '--sequence', time.time_ns() // 1_000_000,
-               '--zucchini', patcher, '--without-delta', *key)
+               '--output-dir', dist / 'github', '--sequence', sequence,
+               '--zucchini', patcher, '--without-delta', *addresses, *key)
     signed, _, _ = protocol.read_update_set(dist / 'github', stage.verify, PROCESSOR)
     require(signed['version'] == release and not signed['deltas'], 'Unexpected ARM update')
     print(f'ARM installers and update files for {release}: {dist}', flush=True)

@@ -8,6 +8,7 @@ import importlib.util
 from itertools import groupby
 import json
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from channel_heads import prepare_heads
 import re
 import shutil
 import subprocess
@@ -313,7 +314,14 @@ def main():
                         help='Output of prepare-arm-assets.py to upload with this release')
     parser.add_argument('--release-type', choices=('prerelease', 'stable'), default='prerelease',
                         help='GitHub release classification; stable is visible to the automatic updater')
+    parser.add_argument('--updates-tool', type=Path,
+                        help='Local krypton-updates executable for the signed stable channel heads')
+    parser.add_argument('--urgency', choices=('security',), help='Mark the signed heads as a security update')
     args = parser.parse_args()
+    if args.urgency and not args.updates_tool:
+        parser.error('--urgency requires --updates-tool')
+    if args.updates_tool and args.release_type != 'stable':
+        parser.error('Channel heads are only produced for stable releases')
     hosted_key = None
     if args.signing_key_stdin:
         hosted_key = sys.stdin.buffer.readline(1025)
@@ -348,6 +356,10 @@ def main():
         if digest(destination) != digest(source):
             raise ValueError('Staged asset copy failed verification')
         assets.append(destination.name)
+    if args.updates_tool:
+        assets.extend(prepare_heads(
+            directory, ('x64', *others), args.updates_tool.resolve(strict=True),
+            lambda path: sign(path, updater, args.key_path, hosted_key), args.urgency))
     source = directory / f'KryptonSource-{version}.zip'
     inputs = {'setup_sha256': setup_hash,
               'update_sha256': signed['full']['sha256'],
