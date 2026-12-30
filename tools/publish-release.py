@@ -36,12 +36,19 @@ def sha256(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def verify_update_base(current, update, directory):
+def verify_update_base(current, update, directory, processor='x64'):
     available = {asset['name'] for asset in current['assets']}
-    primary = (verifier.protocol.CONTENT_METADATA if verifier.protocol.CONTENT_METADATA in available
-               else verifier.protocol.LEGACY_METADATA)
+    primary = verifier.protocol.content_metadata(processor)
+    if primary not in available:
+        if processor != 'x64':
+            # Nothing to follow: this is the first release for the processor.
+            if update['deltas']:
+                raise ValueError(f'The first {processor} release cannot have a delta')
+            return
+        primary = verifier.protocol.LEGACY_METADATA
     names = [primary, primary + '.sig']
-    if primary != verifier.protocol.LEGACY_METADATA:
+    bridged = primary == verifier.protocol.CONTENT_METADATA
+    if bridged:
         names.extend((verifier.protocol.LEGACY_METADATA, verifier.protocol.LEGACY_METADATA + '.sig'))
     with tempfile.TemporaryDirectory(prefix='krypton-published-metadata-') as temporary:
         patterns = [arg for name in names for arg in ('--pattern', name)]
@@ -57,7 +64,7 @@ def verify_update_base(current, update, directory):
         verifier.stage.verify(metadata)
         base = verifier.read_json(metadata)
         previous_bridge = None
-        if primary != verifier.protocol.LEGACY_METADATA:
+        if bridged:
             pointer = Path(temporary) / verifier.protocol.LEGACY_METADATA
             verifier.stage.verify(pointer)
             previous_bridge = verifier.read_json(pointer)
@@ -65,7 +72,7 @@ def verify_update_base(current, update, directory):
             or base['channel'] != 'stable' or base['sequence'] >= update['sequence']):
         raise ValueError('The signed update sequence did not advance from the published stable release')
     verifier.protocol.check_delta_base(base, update)
-    if update['schema'] == 2:
+    if processor == 'x64' and update['schema'] == 2:
         bridge = verifier.read_json(directory / verifier.protocol.LEGACY_METADATA)
         if bridge['sequence'] <= base['sequence']:
             raise ValueError('The bridge pointer did not advance the public release sequence')
@@ -99,9 +106,9 @@ def main():
     head = run('git', '-C', checkout, 'rev-parse', 'HEAD', capture=True).strip()
     if api(f'repos/{REPOSITORY}/commits/main')['sha'] != head:
         raise ValueError('The release target must match the reviewed public main commit')
-    update = verifier.verify_upload_set(directory)
+    updates = verifier.verify_upload_set(directory)
     if args.assets_dir:
-        verifier.verify_public_revisions(directory, update, head)
+        verifier.verify_public_revisions(directory, args.version, head)
         notes = directory / 'RELEASE_NOTES.md'
         if record['notes'] != notes.name or not notes.is_file():
             raise ValueError('The reviewed release notes must accompany the local asset set')
@@ -121,7 +128,8 @@ def main():
     current = api(f'{prefix}/releases/latest')
     if tuple(map(int, current['tag_name'].removeprefix('v').split('.'))) >= tuple(map(int, args.version.split('.'))):
         raise ValueError('The release version must be newer than the current stable release')
-    verify_update_base(current, update, directory)
+    for processor, update in updates.items():
+        verify_update_base(current, update, directory, processor)
     if args.draft_id:
         release = api(f'{prefix}/releases/{args.draft_id}')
     else:
@@ -192,11 +200,9 @@ def main():
         time.sleep(min(15, 2 ** attempt))
     check = directory / 'remote-check'
     check.mkdir(exist_ok=True)
-    primary = verifier.protocol.inputs(directory)
-    metadata_names = [primary]
-    if primary != verifier.protocol.LEGACY_METADATA:
-        metadata_names.append(verifier.protocol.LEGACY_METADATA)
-    for name in (asset for filename in metadata_names for asset in (filename, filename + '.sig')):
+    metadata_names = {verifier.protocol.LEGACY_METADATA,
+                      *(verifier.protocol.inputs(directory, processor) for processor in updates)}
+    for name in (asset for filename in sorted(metadata_names) for asset in (filename, filename + '.sig')):
         request = urllib.request.Request(
             f'https://github.com/{REPOSITORY}/releases/latest/download/{name}',
             headers={'User-Agent': 'KryptonReleaseVerification/1.0'})
@@ -209,7 +215,8 @@ def main():
                 raise ValueError(f'The public latest download does not match: {name}')
             time.sleep(min(15, 2 ** attempt))
         (check / name).write_bytes(contents)
-    verifier.protocol.read_update_set(check, verifier.stage.verify)
+    if verifier.read_update_sets(check).keys() != updates.keys():
+        raise ValueError('The public update files differ from the verified upload set')
     report = {'url': published['html_url'], 'id': published['id'], 'tag': tag,
               'source_commit': head, 'verified_assets': local,
               'public_download_count': len(local) + 2,

@@ -50,6 +50,10 @@ REVIEWED_HOME_PATHS = {
 }
 
 
+# The interfaces that ship for each processor.
+INTERFACES = {'x64': ('ui.dll', 'ui_legacy.dll'), 'arm64': ('ui.dll',)}
+
+
 def check_public_content(path, content):
     reviewed = REVIEWED_HOME_PATHS.get(path)
     for label, pattern in PRIVATE_CONTENT.items():
@@ -225,6 +229,67 @@ def snapshot(output, browser, ui, rs, updater, version, inputs, upstream=None, w
     return len(inventory)
 
 
+def signed_dist(dist, processor, ui_dir, protocol):
+    """Check one processor's installers and signed update files, ready to copy."""
+    plan = json.loads((dist / 'github/release-assets.json').read_text(encoding='utf-8'))
+    record = Path(plan['source_package'])
+    package = json.loads(record.read_text(encoding='utf-8'))
+    version = package['browser_version']
+    tag = 'v' + version
+    if (plan['repository'] != 'perpetus/krypton-windows' or plan['tag'] != tag or
+            re.fullmatch(r'\d+\.\d+\.\d+\.\d+', version) is None):
+        raise ValueError('Unexpected release repository, tag, or browser version')
+    signed, metadata_files, updates = protocol.read_update_set(dist / 'github', verify, processor)
+    if (signed['tag'] != tag or signed['repository'] != plan['repository'] or
+            signed['version'] != version or signed['channel'] != 'stable'):
+        raise ValueError('Signed metadata does not describe this release')
+    if datetime.fromtimestamp(signed['expires'], timezone.utc) <= datetime.now(timezone.utc):
+        raise ValueError('The signed update metadata has expired')
+    if signed['full']['size'] != package['archive_bytes'] or signed['full']['sha256'] != package['archive_sha256']:
+        raise ValueError('The signed update manifest does not match the prepared package')
+    update_archive = dist / 'github' / signed['full']['name']
+    if update_archive.stat().st_size != signed['full']['size'] or digest(update_archive) != signed['full']['sha256']:
+        raise ValueError('Update archive size/hash verification failed')
+    runtime = json.loads((record.parent / 'chromium-files.manifest.json').read_text(encoding='utf-8'))
+    packaged = {item['path']: item['sha256'] for item in runtime['files']}
+    interfaces = {name: packaged[f'{version}/{name}'] for name in INTERFACES[processor]}
+    for name, expected in interfaces.items():
+        if digest(ui_dir / name) != expected:
+            raise ValueError(f'The release package does not contain the current Release {name}')
+    marker = record.parent / 'payload/KryptonPackage.manifest'
+    verify(marker)
+    native_package = configparser.ConfigParser()
+    native_package.read(marker, encoding='ascii')
+    engine_version = native_package['Package']['EngineVersion']
+    if (native_package['Package']['Version'] != version or
+            re.fullmatch(r'\d+\.\d+\.\d+\.\d+', engine_version) is None):
+        raise ValueError('The native package marker does not match the release version')
+    sources = []
+    setup_hashes = {}
+    for kind in ('offline', 'web'):
+        setup = dist / f'KryptonSetup-{version}-{kind}-{processor}.exe'
+        verify(setup)
+        setup_hashes[kind] = digest(setup)
+        checksum = Path(str(setup) + '.sha256')
+        if checksum.read_text(encoding='ascii').split()[0] != setup_hashes[kind]:
+            raise ValueError(f'The {kind} setup checksum sidecar does not match')
+        sources += [setup, Path(str(setup) + '.sig'), checksum]
+    expected = list(metadata_files)
+    for item in updates:
+        name = item['name']
+        if Path(name).name != name or Path(name).drive:
+            raise ValueError('Release asset names must be plain filenames')
+        file = dist / 'github' / name
+        if file.stat().st_size != item['size'] or digest(file) != item['sha256']:
+            raise ValueError(f'Signed update asset differs from its metadata: {name}')
+        expected.append(name)
+    if len(set(expected)) != len(expected) or sorted(plan['assets']) != sorted(expected):
+        raise ValueError('Update asset list differs from signed metadata')
+    sources.extend(dist / 'github' / name for name in expected)
+    return {'version': version, 'engine_version': engine_version, 'signed': signed,
+            'sources': sources, 'interfaces': interfaces, 'setup_sha256': setup_hashes['offline']}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--updater-root', type=Path, default=ROOT.parent / 'KryptonUpdater')
@@ -244,6 +309,8 @@ def main():
     key.add_argument('--key-path', type=Path)
     key.add_argument('--signing-key-stdin', action='store_true')
     parser.add_argument('--dist-dir', type=Path)
+    parser.add_argument('--arm-output', type=Path,
+                        help='Output of prepare-arm-assets.py to upload with this release')
     parser.add_argument('--release-type', choices=('prerelease', 'stable'), default='prerelease',
                         help='GitHub release classification; stable is visible to the automatic updater')
     args = parser.parse_args()
@@ -254,67 +321,26 @@ def main():
             raise ValueError('Hosted signing key input is missing or invalid')
     updater = args.updater_root.resolve(strict=True)
     dist = args.dist_dir.resolve(strict=True) if args.dist_dir else updater / 'out/dist'
-    plan = json.loads((dist / 'github/release-assets.json').read_text(encoding='utf-8'))
-    package = json.loads(Path(plan['source_package']).read_text(encoding='utf-8'))
-    version = package['browser_version']
-    tag = 'v' + version
-    if (plan['repository'] != 'perpetus/krypton-windows' or plan['tag'] != tag or
-            re.fullmatch(r'\d+\.\d+\.\d+\.\d+', version) is None):
-        raise ValueError('Unexpected release repository, tag, or browser version')
-    directory = args.output_dir or ROOT / 'release-assets' / tag
-    directory.mkdir(parents=True, exist_ok=False)
     spec = importlib.util.spec_from_file_location('update_protocol', ROOT / 'tools/update-protocol.py')
     protocol = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(protocol)
-    signed, metadata_files, updates = protocol.read_update_set(dist / 'github', verify)
-    if (signed['tag'] != tag or signed['repository'] != plan['repository'] or
-            signed['version'] != version or signed['channel'] != 'stable'):
-        raise ValueError('Signed metadata does not describe this release')
-    if datetime.fromtimestamp(signed['expires'], timezone.utc) <= datetime.now(timezone.utc):
-        raise ValueError('The signed update metadata has expired')
-    if signed['full']['size'] != package['archive_bytes'] or signed['full']['sha256'] != package['archive_sha256']:
-        raise ValueError('The signed update manifest does not match the prepared package')
-    update_archive = dist / 'github' / signed['full']['name']
-    if update_archive.stat().st_size != signed['full']['size'] or digest(update_archive) != signed['full']['sha256']:
-        raise ValueError('Update archive size/hash verification failed')
-    runtime = json.loads((Path(plan['source_package']).parent / 'chromium-files.manifest.json').read_text(encoding='utf-8'))
-    packaged = {item['path']: item['sha256'] for item in runtime['files']}
-    interfaces = {name: packaged[f'{version}/{name}'] for name in ('ui.dll', 'ui_legacy.dll')}
-    for name, expected in interfaces.items():
-        if digest(args.ui_dir / name) != expected:
-            raise ValueError(f'The release package does not contain the current Release {name}')
-    marker = Path(plan['source_package']).parent / 'payload/KryptonPackage.manifest'
-    verify(marker)
-    native_package = configparser.ConfigParser()
-    native_package.read(marker, encoding='ascii')
-    engine_version = native_package['Package']['EngineVersion']
-    if (native_package['Package']['Version'] != version or
-            re.fullmatch(r'\d+\.\d+\.\d+\.\d+', engine_version) is None):
-        raise ValueError('The native package marker does not match the release version')
-    setup = dist / f'KryptonSetup-{version}-offline-x64.exe'
-    verify(setup)
-    setup_hash = digest(setup)
-    checksum = Path(str(setup) + '.sha256').read_text(encoding='ascii').split()[0]
-    if setup_hash != checksum:
-        raise ValueError('The setup checksum sidecar does not match')
-    web = dist / f'KryptonSetup-{version}-web-x64.exe'
-    verify(web)
-    if Path(str(web) + '.sha256').read_text(encoding='ascii').split()[0] != digest(web):
-        raise ValueError('The web setup checksum sidecar does not match')
-    sources = [setup, Path(str(setup) + '.sig'), Path(str(setup) + '.sha256'),
-               web, Path(str(web) + '.sig'), Path(str(web) + '.sha256')]
-    expected = list(metadata_files)
-    for item in updates:
-        name = item['name']
-        if Path(name).name != name or Path(name).drive:
-            raise ValueError('Release asset names must be plain filenames')
-        file = dist / 'github' / name
-        if file.stat().st_size != item['size'] or digest(file) != item['sha256']:
-            raise ValueError(f'Signed update asset differs from its metadata: {name}')
-        expected.append(name)
-    if len(set(expected)) != len(expected) or sorted(plan['assets']) != sorted(expected):
-        raise ValueError('Update asset list differs from signed metadata')
-    sources.extend(dist / 'github' / name for name in expected)
+    main_set = signed_dist(dist, 'x64', args.ui_dir, protocol)
+    version, engine_version, signed, interfaces, setup_hash = (
+        main_set[key] for key in ('version', 'engine_version', 'signed', 'interfaces', 'setup_sha256'))
+    others = {}
+    if args.arm_output:
+        arm = args.arm_output.resolve(strict=True)
+        others['arm64'] = signed_dist(arm / 'dist', 'arm64', arm / 'work/browser/out/Default', protocol)
+    for name, item in others.items():
+        if (item['version'], item['engine_version']) != (version, engine_version):
+            raise ValueError(f'The {name} files are for another version')
+    processors = {name: {'setup_sha256': item['setup_sha256'],
+                         'update_sha256': item['signed']['full']['sha256'],
+                         'interface_sha256': item['interfaces']} for name, item in others.items()}
+    tag = 'v' + version
+    directory = args.output_dir or ROOT / 'release-assets' / tag
+    directory.mkdir(parents=True, exist_ok=False)
+    sources = [path for item in (main_set, *others.values()) for path in item['sources']]
     assets = []
     for source in sources:
         destination = directory / source.name
@@ -326,6 +352,8 @@ def main():
     inputs = {'setup_sha256': setup_hash,
               'update_sha256': signed['full']['sha256'],
               'interface_sha256': interfaces}
+    if processors:
+        inputs['processors'] = processors
     if args.browser_stage_record:
         staging = json.loads(args.browser_stage_record.read_text(encoding='utf-8'))
         if (staging['version'] != version or staging['engine_version'] != engine_version or
@@ -351,12 +379,14 @@ def main():
         notes = 'RELEASE_NOTES.md'
         (directory / notes).write_bytes(note_bytes)
     (directory / 'UPLOAD-ASSETS.txt').write_text('\n'.join(assets) + '\n', encoding='utf-8')
-    record = {'repository': plan['repository'], 'tag': tag,
+    record = {'repository': signed['repository'], 'tag': tag,
               'prerelease': args.release_type == 'prerelease',
               'version': version, 'engine_version': engine_version, 'assets': assets,
               'notes': notes, 'source_file_count': source_count,
               'interface_sha256': interfaces, 'setup_sha256': setup_hash,
               'update_metadata_expires': datetime.fromtimestamp(signed['expires'], timezone.utc).isoformat()}
+    if processors:
+        record['processors'] = processors
     (directory / 'release-assets.json').write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
     print(json.dumps(record, indent=2))
 

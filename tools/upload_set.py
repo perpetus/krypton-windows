@@ -18,14 +18,18 @@ protocol = load_module('update_protocol', ROOT / 'tools/update-protocol.py')
 digest = stage.digest
 
 
-def asset_names(update, metadata, updates):
-    release = update['version']
-    names = [*metadata, 'SHA256SUMS', 'SHA256SUMS.sig',
-             f'KryptonSource-{release}.zip', f'KryptonSource-{release}.zip.sig',
-             *(item['name'] for item in updates)]
-    for kind in ('offline', 'web'):
-        name = f'KryptonSetup-{release}-{kind}-x64.exe'
-        names.extend((name, name + '.sha256', name + '.sig'))
+def installer_names(release, processor):
+    return [f'KryptonSetup-{release}-{kind}-{processor}.exe' for kind in ('offline', 'web')]
+
+
+def asset_names(release, sets):
+    """All uploads of a release, from the metadata and update files of each processor."""
+    names = ['SHA256SUMS', 'SHA256SUMS.sig',
+             f'KryptonSource-{release}.zip', f'KryptonSource-{release}.zip.sig']
+    for processor, (metadata, updates) in sets.items():
+        names.extend((*metadata, *(item['name'] for item in updates)))
+        for name in installer_names(release, processor):
+            names.extend((name, name + '.sha256', name + '.sig'))
     require(all(Path(name).name == name and not Path(name).drive and name not in ('.', '..')
                 for name in names) and len(set(names)) == len(names), 'Unsafe or duplicate release filenames')
     return set(names)
@@ -40,10 +44,23 @@ def verify_payload_setup(archive, release):
                 f'Packaged setup.exe must carry file version {release}')
 
 
+def read_update_sets(directory):
+    """The signed update of every processor in a folder of release files."""
+    names = {path.name for path in directory.iterdir()}
+    return {processor: protocol.read_update_set(directory, stage.verify, processor)
+            for processor in protocol.processors(names)}
+
+
 def verify_upload_set(directory):
-    update, metadata, updates = protocol.read_update_set(directory, stage.verify)
+    """Return the signed update of every processor after checking the whole folder."""
+    sets = read_update_sets(directory)
+    signed = {processor: update for processor, (update, _, _) in sets.items()}
+    update = signed['x64']
     release = update['version']
-    expected = asset_names(update, metadata, updates)
+    require(all(item['version'] == release for item in signed.values()),
+            'Every processor must get the same version')
+    updates = [item for _, _, assets in sets.values() for item in assets]
+    expected = asset_names(release, {name: files for name, (_, *files) in sets.items()})
     plan = read_json(directory / 'release-assets.json')
     upload = (directory / 'UPLOAD-ASSETS.txt').read_text(encoding='utf-8-sig').splitlines()
     require(len(upload) == len(expected) and set(upload) == expected and upload == plan['assets'],
@@ -69,8 +86,7 @@ def verify_upload_set(directory):
     for item in updates:
         if item['name'].endswith('.7z'):
             verify_payload_setup(directory / item['name'], release)
-    for kind in ('offline', 'web'):
-        name = f'KryptonSetup-{release}-{kind}-x64.exe'
+    for name in (name for processor in sets for name in installer_names(release, processor)):
         stage.verify(directory / name)
         require((directory / (name + '.sha256')).read_text(encoding='ascii').split() ==
                 [checksums[name], name], f'Bad installer checksum sidecar: {name}')
@@ -81,7 +97,10 @@ def verify_upload_set(directory):
     with zipfile.ZipFile(source) as archive:
         manifest = json.loads(archive.read('SOURCE_MANIFEST.json'))
         require(manifest['version'] == release and
-                manifest['release_inputs']['update_sha256'] == update['full']['sha256'],
+                manifest['release_inputs']['update_sha256'] == update['full']['sha256'] and
+                {name: item['update_sha256']
+                 for name, item in manifest['release_inputs'].get('processors', {}).items()} ==
+                {name: item['full']['sha256'] for name, item in signed.items() if name != 'x64'},
                 'Source snapshot does not correspond to the update')
         files = manifest['files']
         names = {item['path'] for item in files}
@@ -102,11 +121,11 @@ def verify_upload_set(directory):
     if notes.is_file():
         stage.check_public_content('release notes', notes.read_bytes())
     print(f'Verified {len(expected)} upload files for {release}; GitHub adds two source archives.')
-    return update
+    return signed
 
 
-def verify_public_revisions(directory, update, windows_head):
-    source = directory / f"KryptonSource-{update['version']}.zip"
+def verify_public_revisions(directory, release, windows_head):
+    source = directory / f'KryptonSource-{release}.zip'
     with zipfile.ZipFile(source) as archive:
         manifest = json.loads(archive.read('SOURCE_MANIFEST.json'))
     revisions = manifest['release_inputs'].get('public_source_commits')

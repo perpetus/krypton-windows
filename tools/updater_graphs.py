@@ -30,7 +30,8 @@ def ninja_preflight(graph, *, fresh=False):
 
 
 def build_installer_targets(updater, graph, release, logs, label, targets, patcher,
-                            package=None, *, initialize=False):
+                            package=None, *, initialize=False, fresh_settings=()):
+    """A new graph is configured from the preset with its folder's name."""
     fresh = not graph.exists()
     if fresh:
         require(initialize, f'Missing updater Release graph: {graph}')
@@ -47,9 +48,9 @@ def build_installer_targets(updater, graph, release, logs, label, targets, patch
         settings.append(f'-DKR_OFFLINE_{option}:FILEPATH={package[field] if package else ""}')
     preset = ()
     if fresh:
-        preset = ('--preset', 'windows-offline' if package else 'windows')
+        preset = ('--preset', graph.name)
         settings.extend((f'-DCMAKE_MAKE_PROGRAM:FILEPATH={ninja.as_posix()}',
-                         '-DKR_BUILD_TESTS:BOOL=OFF', '-DKR_ALLOW_UNSIGNED:BOOL=OFF'))
+                         '-DKR_BUILD_TESTS:BOOL=OFF', '-DKR_ALLOW_UNSIGNED:BOOL=OFF', *fresh_settings))
     run_logged(logs, f'{label}-configure', cmake, *preset, '-S', updater, '-B', graph, *settings)
     require(ninja_preflight(graph, fresh=fresh)[0] == ninja, 'Ninja changed during configuration')
     command = (ninja, '-C', graph, '-f', 'build-Release.ninja')

@@ -215,6 +215,8 @@ def prepare(args):
     repos = [(public / name).resolve(strict=True) for name in REPOS]
     require(all(checkout.parent == public for checkout in repos),
             'Expected the five reviewed checkouts under one workspace')
+    if args.rs_root:
+        repos[4] = args.rs_root
     require(host == repos[0] and ROOT == repos[3],
             'Use the reviewed browser and Windows development checkouts')
     require(not output.exists() and all(
@@ -349,6 +351,8 @@ def prepare(args):
                     'The unpublished installed-base validation artifact is missing.')
     upload = output / 'github'
     stage_args = ('--browser-stage-record', stage_record) if stage_record else ()
+    if args.arm_output:
+        stage_args += ('--arm-output', args.arm_output)
     run_logged(logs, 'assemble-complete-upload-set', sys.executable, '-B', ROOT / 'tools/stage-release.py',
                '--browser-root', repos[0], '--ui-root', repos[1], '--updater-source', repos[2],
                '--rs-root', repos[4],
@@ -370,6 +374,10 @@ def main():
     parser.add_argument('--notes', type=Path, help='Reviewed release Markdown')
     parser.add_argument('--public-root', type=Path, default=workspace,
                         help='Workspace containing the five reviewed development checkouts')
+    parser.add_argument('--rs-root', type=Path,
+                        help="Reviewed KryptonRS checkout, when the workspace's own is in use")
+    parser.add_argument('--arm-output', type=Path,
+                        help='Output of prepare-arm-assets.py to upload with this release')
     parser.add_argument('--host-root', type=Path, default=workspace / 'Krypton')
     parser.add_argument('--updater-root', type=Path, default=workspace / 'KryptonUpdater')
     parser.add_argument('--browser', type=Path, help='Existing staged development browser output')
@@ -394,7 +402,7 @@ def main():
         record, metadata, assets = protocol.plan_updates(
             args.base_dir.resolve(strict=True), args.version, args.without_delta,
             stage.verify, digest, version)
-        record['assets'] = sorted(asset_names(record, metadata, assets))
+        record['assets'] = sorted(asset_names(args.version, {'x64': (metadata, assets)}))
         record['upload_count'] = len(record['assets'])
         print(json.dumps(record, indent=2))
     elif args.verify_only:
@@ -404,7 +412,8 @@ def main():
             parser.error('Packaging requires --output and --notes')
         if args.browser is None:
             args.browser = args.host_root / 'build/src/out/Default'
-        for name in ('host_root', 'updater_root', 'browser', 'ui_dir', 'public_root', 'notes', 'base_dir', 'key_path'):
+        for name in ('host_root', 'updater_root', 'browser', 'ui_dir', 'public_root', 'rs_root', 'arm_output', 'notes',
+                     'base_dir', 'key_path'):
             path = getattr(args, name)
             if path is not None:
                 setattr(args, name, path.resolve(strict=True))

@@ -8,14 +8,29 @@ import tempfile
 import time
 
 
+# Every processor has its own signed update file, full archive and deltas. The
+# legacy file belongs to x64 installations from before the per-file updates.
+PROCESSORS = ('x64', 'arm64')
 LEGACY_METADATA = 'KryptonUpdate-win-x64.json'
-CONTENT_METADATA = 'KryptonUpdate-v2-win-x64.json'
 REPOSITORY = 'perpetus/krypton-windows'
 BRIDGE_VERSION = '0.22.6.3'
 
 
-def inputs(directory):
-    return CONTENT_METADATA if (directory / CONTENT_METADATA).is_file() else LEGACY_METADATA
+def content_metadata(processor):
+    return f'KryptonUpdate-v2-win-{processor}.json'
+
+
+CONTENT_METADATA = content_metadata('x64')
+
+
+def processors(names):
+    """The processors that a list of release files has updates for."""
+    return [name for name in PROCESSORS if name == 'x64' or content_metadata(name) in names]
+
+
+def inputs(directory, processor='x64'):
+    name = content_metadata(processor)
+    return name if processor != 'x64' or (directory / name).is_file() else LEGACY_METADATA
 
 
 def identity(update, schema):
@@ -44,31 +59,41 @@ def verify_inventory(manifest, signature, verify):
         verify(path)
 
 
-def read_update_set(directory, verify):
-    filename = inputs(directory)
+def read_bridge(directory, primary, version, verify):
+    """The refreshed pointer for x64 installations from before the per-file updates."""
+    verify(directory / LEGACY_METADATA)
+    bridge = json.loads((directory / LEGACY_METADATA).read_bytes())
+    verify_inventory(bridge['package_manifest'], bridge['package_signature'], verify)
+    if (identity(bridge, 1) > version or bridge['sequence'] >= primary['sequence'] or
+            bridge['version'] != BRIDGE_VERSION or
+            bridge['full']['name'] != f'KryptonUpdate-bridge-{BRIDGE_VERSION}-win-x64.7z' or
+            any(delta['algorithm'] not in ('zucchini', 'msdelta') for delta in bridge['deltas'])):
+        raise ValueError('The legacy pointer must reference the original bridge release')
+    return bridge
+
+
+def read_update_set(directory, verify, processor='x64'):
+    filename = inputs(directory, processor)
     verify(directory / filename)
     primary = json.loads((directory / filename).read_bytes())
-    version = identity(primary, 2 if filename == CONTENT_METADATA else 1)
+    version = identity(primary, 1 if filename == LEGACY_METADATA else 2)
+    # Updates that don't name their processor are for x64, like all from before ARM.
+    if primary.get('processor', 'x64') != processor:
+        raise ValueError(f'The signed update is not for {processor}: {filename}')
     verify_inventory(primary['package_manifest'], primary['package_signature'], verify)
     metadata = [filename, filename + '.sig']
     release = primary['version']
-    if primary['full']['name'] != f'KryptonUpdate-{release}-win-x64.7z':
+    if primary['full']['name'] != f'KryptonUpdate-{release}-win-{processor}.7z':
         raise ValueError('Unexpected full update filename')
     assets = [primary['full'], *primary['deltas']]
     if filename == CONTENT_METADATA:
-        verify(directory / LEGACY_METADATA)
-        bridge = json.loads((directory / LEGACY_METADATA).read_bytes())
-        verify_inventory(bridge['package_manifest'], bridge['package_signature'], verify)
-        if (identity(bridge, 1) > version or bridge['sequence'] >= primary['sequence'] or
-                bridge['version'] != BRIDGE_VERSION or
-                bridge['full']['name'] != f'KryptonUpdate-bridge-{BRIDGE_VERSION}-win-x64.7z' or
-                any(delta['algorithm'] not in ('zucchini', 'msdelta') for delta in bridge['deltas'])):
-            raise ValueError('The legacy pointer must reference the original bridge release')
+        bridge = read_bridge(directory, primary, version, verify)
         metadata.extend((LEGACY_METADATA, LEGACY_METADATA + '.sig'))
         if release == BRIDGE_VERSION:
             assets.extend((bridge['full'], *bridge['deltas']))
         if release == BRIDGE_VERSION and primary['deltas']:
             raise ValueError('The initial v2 release has no public content delta')
+    if filename != LEGACY_METADATA:
         if not re.fullmatch('[0-9a-f]{64}', primary['installed_inventory_sha256']):
             raise ValueError('Missing signed installed inventory identity')
         if bool(primary['deltas']) != ('stored_payload' in primary):
@@ -93,7 +118,7 @@ def read_update_set(directory, verify):
             if (delta['algorithm'] != 'zucchini-files-v1' or not re.fullmatch('[0-9a-f]{64}', key)
                     or not 0 < delta['unpacked_size'] <= 256 * 1024**2 or
                     not delta['base_files'] or len(delta['base_files']) > 8192 or
-                    delta['name'] != f"KryptonUpdate-payload-{delta['base_version']}-{key[:12]}-to-{release}-win-x64.delta"):
+                    delta['name'] != f"KryptonUpdate-payload-{delta['base_version']}-{key[:12]}-to-{release}-win-{processor}.delta"):
                 raise ValueError('Invalid content delta identity')
     else:
         for delta in primary['deltas']:

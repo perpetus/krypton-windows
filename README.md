@@ -22,6 +22,7 @@
   <a href="https://github.com/perpetus/krypton-windows/releases/latest"><img src="https://img.shields.io/github/v/release/perpetus/krypton-windows?label=release&color=3b5bdb" alt="Latest Krypton release"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6" alt="Windows 10 and 11">
   <img src="https://img.shields.io/badge/x64-AVX2-3b5bdb" alt="64-bit x64 with AVX2">
+  <img src="https://img.shields.io/badge/ARM64-new-3b5bdb" alt="64-bit ARM">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="GPL-3.0 license"></a>
 </p>
 
@@ -41,9 +42,11 @@ and blocks ads before they load.
      the browser during setup.
    - **`KryptonSetup-<version>-offline-x64.exe`**: the complete package, for
      installing without a connection.
+   - On a PC with an ARM processor, choose the files that end in
+     **`-arm64.exe`** instead.
 3. Close any open Krypton windows, run setup and follow the steps.
 
-**Krypton 0.23.4.1** uses engine version 159.0.8154.112. Both
+**Krypton 0.23.4.2** uses engine version 159.0.8154.112. Both
 installers include the native interface and the Microsoft runtimes Krypton
 needs. The `.7z`, `.delta` and `.json` files are for the automatic updater, so
 you don't need to download them.
@@ -53,11 +56,14 @@ you don't need to download them.
 | | Requirement |
 | --- | --- |
 | Windows | Windows 10 version 1903 or later, or Windows 11 |
-| Architecture | 64-bit Intel or AMD (x64) |
-| Processor | AVX2 support (x86-64-v3) |
+| Intel or AMD PC | 64-bit (x64), with AVX2 support (x86-64-v3) |
+| ARM PC | 64-bit (ARM64) |
 
-Setup checks your PC and explains any missing requirement. ARM64 and 32-bit
-Windows aren't supported yet.
+Setup checks your PC and explains any missing requirement. 32-bit Windows isn't
+supported.
+
+The ARM version is new in 0.23.4.2. It doesn't have on-device translation, voice
+typing or the legacy interface yet.
 
 ## What you get
 
@@ -84,7 +90,7 @@ Each installer has a `.sha256` checksum and a `.sig` signature. To check the
 checksum in PowerShell:
 
 ```powershell
-Get-FileHash .\KryptonSetup-0.23.4.1-offline-x64.exe -Algorithm SHA256
+Get-FileHash .\KryptonSetup-0.23.4.2-offline-x64.exe -Algorithm SHA256
 ```
 
 Compare the result with the `.sha256` file. Signatures use Krypton's release
